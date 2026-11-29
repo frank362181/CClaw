@@ -198,9 +198,7 @@ func (t *TransportClient) completeOnce(ctx context.Context, p chatCommon.Provide
 		usage *llmproto.ChatCompletionUsage
 	)
 
-	defer func() {
-		observatory.OnLlmTiming(ctx, p.Llm, false, usage, start, ttft, outErr)
-	}()
+	defer func() { observatory.OnLlmTiming(ctx, p.Llm, false, usage, start, ttft, outErr) }()
 
 	resp, err := t.doRequest(ctx, t.syncTransport, p, req)
 	if err != nil {

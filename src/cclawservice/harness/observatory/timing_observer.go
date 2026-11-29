@@ -8,7 +8,6 @@ package observatory
 
 import (
 	"context"
-	"sync"
 
 	"my.favorite/platformutility/logging"
 )
@@ -27,6 +26,14 @@ func withTurn(ctx context.Context, scope string, startMs int64) context.Context 
 	return context.WithValue(ctx, turnInfoKey{}, &TurnInfo{Scope: scope, StartMs: startMs})
 }
 
+func callStartOffset(ctx context.Context, at int64) int64 {
+	if info, ok := turnFrom(ctx); ok && info.StartMs > 0 {
+		return at - info.StartMs
+	}
+
+	return 0
+}
+
 func turnFrom(ctx context.Context) (*TurnInfo, bool) {
 	if ctx == nil {
 		return nil, false
@@ -34,14 +41,6 @@ func turnFrom(ctx context.Context) (*TurnInfo, bool) {
 
 	info, ok := ctx.Value(turnInfoKey{}).(*TurnInfo)
 	return info, ok
-}
-
-func callStartOffset(ctx context.Context, at int64) int64 {
-	if info, ok := turnFrom(ctx); ok && info.StartMs > 0 {
-		return at - info.StartMs
-	}
-
-	return 0
 }
 
 // =============================== observer ==================================
@@ -53,18 +52,11 @@ const (
 	TimingWarnGapMs   = 2000  // 分阶段之和与总时长差值 ≥2s(说明还有没埋到的地方)
 )
 
-var (
-	timingObserverLock sync.Mutex
+// 登记调用时间的事件:LLM,Turn
+type onLLMTimingEvent func(timing LlmCallTiming)
+type onTurnTimingEvent func(turn TurnTiming)
 
-	llmTimingObserver  func(timing LlmCallTiming)
-	turnTimingObserver func(turn TurnTiming)
-)
-
-func reportLlmTiming(ctx context.Context, timing LlmCallTiming) {
-	timingObserverLock.Lock()
-	fn := llmTimingObserver
-	timingObserverLock.Unlock()
-
+func reportLlmTiming(ctx context.Context, timing LlmCallTiming, fn onLLMTimingEvent) {
 	if fn == nil {
 		return
 	}
@@ -78,24 +70,12 @@ func reportLlmTiming(ctx context.Context, timing LlmCallTiming) {
 	fn(timing)
 }
 
-func reportTurnTiming(ctx context.Context, turn TurnTiming) {
-	timingObserverLock.Lock()
-	fn := turnTimingObserver
-	timingObserverLock.Unlock()
-
+func reportTurnTiming(ctx context.Context, turn TurnTiming, fn onTurnTimingEvent) {
 	if fn == nil {
 		return
 	}
 
 	fn(turn)
-}
-
-func setupTimingObserver() {
-	timingObserverLock.Lock()
-	defer timingObserverLock.Unlock()
-
-	llmTimingObserver = observerLlmTiming
-	turnTimingObserver = observerTurnTiming
 }
 
 // getTurnTimeDiff 返回 一回合中分阶段与总时长的差值

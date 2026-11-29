@@ -18,7 +18,6 @@ import (
 	selfController "my.favorite/cclawservice/controller"
 	hCommon "my.favorite/cclawservice/harness/common"
 	"my.favorite/cclawservice/harness/ctxmgr"
-	"my.favorite/cclawservice/harness/observatory"
 	selfInterceptor "my.favorite/cclawservice/interceptor"
 	"my.favorite/cclawservice/model/repo"
 	"my.favorite/cclawservice/runtime"
@@ -140,8 +139,9 @@ func (m *ServiceMain) Init() error {
 
 	m.setupSwaggerController()
 
-	observatory.RegisterTokenObserver()  //注册token用量观测函数
-	observatory.RegisterTimingObserver() //注册时间维度的可观测函数
+	//observatory.InitializesObservatory()
+	//observatory.RegisterTokenObserver()  //注册token用量观测函数
+	//observatory.RegisterTimingObserver() //注册时间维度的可观测函数
 
 	return nil
 }

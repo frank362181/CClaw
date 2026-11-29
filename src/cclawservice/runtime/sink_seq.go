@@ -29,9 +29,9 @@ func newSeqSink(s cCommon.ISink) *seqSink {
 	return &seqSink{ISink: s, cur: make(map[int]int, 4)}
 }
 
-// SeqOf 返回key对应的序号;未分配则现场分配并缓存
+// GetSeq 返回key对应的序号;未分配则现场分配并缓存
 // key < 0 表示"不参与缓存,每次都要新的" -- 用于生产者没有可靠index的场景
-func (s *seqSink) SeqOf(key int) int {
+func (s *seqSink) GetSeq(key int) int {
 	if key < 0 {
 		return s.alloc()
 	}
@@ -56,7 +56,7 @@ func (s *seqSink) OnToolIntent(index int, name string) {
 	}
 
 	_, exists := s.cur[index]
-	seq := s.SeqOf(index)
+	seq := s.GetSeq(index)
 	if !exists {
 		s.ISink.OnTool(cCommon.ToolEvent{
 			Phase: cCommon.ChatToolEventIntent,

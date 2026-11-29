@@ -144,7 +144,7 @@ func BindToolInvocation(calls []llmproto.ToolCall, seq *seqSink) []toolexecutor.
 		}
 		seen[key] = struct{}{}
 
-		out = append(out, toolexecutor.ToolInvocation{Seq: seq.SeqOf(key), Call: calls[i]})
+		out = append(out, toolexecutor.ToolInvocation{Seq: seq.GetSeq(key), Call: calls[i]})
 	}
 
 	return out

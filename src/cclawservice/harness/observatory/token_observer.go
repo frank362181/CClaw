@@ -15,6 +15,10 @@ import (
 	"my.favorite/platformutility/logging"
 )
 
+const (
+	DefaultTokenCacheLogInterval = 50 // token的日志登记频次默认值
+)
+
 type promptCacheModel struct {
 	Calls          int
 	Prompt         int
@@ -25,35 +29,24 @@ type promptCacheModel struct {
 	SavedMoney     float64 //估算节省:cached/le6*(InputCost - CachedReadCost)
 }
 
+// 登记token的缓存,启动时初始化
 var promptCache = struct {
 	mu sync.Mutex
 
-	calls    int
-	models   map[string]*promptCacheModel //按模型统计token用量
-	logEvery int
+	calls       int
+	models      map[string]*promptCacheModel //按模型统计token用量
+	logInterval int                          // 统计的日志登记频次
 }{
-	models:   make(map[string]*promptCacheModel),
-	logEvery: 50, //统计的频次,节拍
+	models:      make(map[string]*promptCacheModel),
+	logInterval: DefaultTokenCacheLogInterval,
 }
 
-// 注册token观察者(nil为关闭),Agent启动时注册
-// 全局钩子函数,多调用点,为横切关注点
-var (
-	tokenObserverLock sync.Mutex
-	tokenObserver     func(event TokenUsageEvent)
-)
+// 登记token使用量的函数类型
+type onTokenEvent func(tokenEvent TokenUsageEvent)
 
 // ReportTokenUsage 尽在 **成功** 返回时调用(失败/重试 的尝试不计数,否则会出现重复统计)
-func reportTokenUsage(provider dataobject.TLlm, stream bool, u *llmproto.ChatCompletionUsage) {
-	if u == nil {
-		return
-	}
-
-	tokenObserverLock.Lock()
-	fn := tokenObserver
-	tokenObserverLock.Unlock()
-
-	if fn == nil {
+func reportTokenUsage(provider dataobject.TLlm, stream bool, u *llmproto.ChatCompletionUsage, fn onTokenEvent) {
+	if u == nil || fn == nil {
 		return
 	}
 
@@ -66,17 +59,34 @@ func reportTokenUsage(provider dataobject.TLlm, stream bool, u *llmproto.ChatCom
 	})
 }
 
-// ======================== private functions & methods ============================
+// 获取一次token使用量的snapshot
+func getTokenSnapShot() PromptCacheSummary {
+	promptCache.mu.Lock()
+	defer promptCache.mu.Unlock()
 
-func setupTokenObserver() {
-	tokenObserverLock.Lock()
-	defer tokenObserverLock.Unlock()
+	out := PromptCacheSummary{}
+	reported := 0
+	for _, m := range promptCache.models {
+		out.Calls += m.Calls
+		out.Prompt += m.Prompt
+		out.Cached += m.Cached
+		out.SavedMoney += m.SavedMoney
+		out.NoReport += m.NoReport
 
-	tokenObserver = observePromptCache //观察者函数
+		reported += m.PromptReported
+	}
+
+	if reported > 0 {
+		out.HitRatePercent = float64(out.Cached) / float64(reported) * 100
+	}
+
+	return out
 }
 
+// ======================== private functions & methods ============================
+
 // observePromptCache 记录一次采用,并按节拍输出
-func observePromptCache(s TokenUsageEvent) {
+func onObservePrompt(s TokenUsageEvent) {
 	if s.Prompt <= 0 {
 		return // 无输入用量(异常响应):不参与统计,避免无人命中率
 	}
@@ -104,40 +114,17 @@ func observePromptCache(s TokenUsageEvent) {
 	}
 
 	calls := promptCache.calls
-	logEvery := promptCache.logEvery
+	logInterval := promptCache.logInterval
 
 	promptCache.mu.Unlock()
 
-	if logEvery > 0 && calls%logEvery == 0 {
+	if logInterval > 0 && calls%logInterval == 0 {
 		logPromptCacheSummary()
 	}
 }
 
-func tokenSnapShot() PromptCacheSummary {
-	promptCache.mu.Lock()
-	defer promptCache.mu.Unlock()
-
-	out := PromptCacheSummary{}
-	reported := 0
-	for _, m := range promptCache.models {
-		out.Calls += m.Calls
-		out.Prompt += m.Prompt
-		out.Cached += m.Cached
-		out.SavedMoney += m.SavedMoney
-		out.NoReport += m.NoReport
-
-		reported += m.PromptReported
-	}
-
-	if reported > 0 {
-		out.HitRatePercent = float64(out.Cached) / float64(reported) * 100
-	}
-
-	return out
-}
-
 func logPromptCacheSummary() {
-	s := tokenSnapShot()
+	s := getTokenSnapShot()
 	logging.LogInfoF("llm prompt cache: calls=%d prompt_tokens=%d cached_tokens=%d hit_rate=%.1f%% saved≈$%.4f no_report=%d",
 		s.Calls, s.Prompt, s.Cached, s.HitRatePercent, s.SavedMoney, s.NoReport)
 

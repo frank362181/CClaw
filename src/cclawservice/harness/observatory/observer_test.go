@@ -39,7 +39,7 @@ func TestObservePromptCacheAggregates(t *testing.T) {
 	observePromptCache(TokenUsageEvent{ProviderId: "p", Model: "m1", Prompt: 2000, Cached: 500,
 		HasCacheReport: true, InputCost: 1, CachedReadCost: 0})
 
-	s := TokenSnapShot()
+	s := GetTokenSnapShot()
 	if s.Calls != 2 || s.Prompt != 3000 || s.Cached != 1300 {
 		t.Fatalf("聚合结果错误: %+v", s)
 	}
@@ -59,7 +59,7 @@ func TestNoReportExcludedFromHitRate(t *testing.T) {
 	// 不支持上报(供应商不返回任何缓存字段)
 	observePromptCache(TokenUsageEvent{Model: "qwen", Prompt: 1000, Cached: 0, HasCacheReport: false})
 
-	s := TokenSnapShot()
+	s := GetTokenSnapShot()
 	if s.NoReport != 1 {
 		t.Fatalf("no_report 应为 1,实际 %d", s.NoReport)
 	}
@@ -72,7 +72,7 @@ func TestZeroPromptIgnored(t *testing.T) {
 
 	observePromptCache(TokenUsageEvent{Model: "m1", Prompt: 0, Cached: 0, HasCacheReport: true})
 
-	s := TokenSnapShot()
+	s := GetTokenSnapShot()
 	if s.Calls != 0 || s.Prompt != 0 {
 		t.Fatalf("prompt=0 的样本应被丢弃,实际 %+v", s)
 	}

@@ -13,7 +13,6 @@ import (
 	"my.favorite/cclawservice/common/llmproto"
 	selfException "my.favorite/cclawservice/exception"
 	hCommon "my.favorite/cclawservice/harness/common"
-	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/cclawservice/harness/toolexecutor"
 	chatCommon "my.favorite/cclawservice/runtime/common"
 	pCommon "my.favorite/platformutility/common"
@@ -108,8 +107,6 @@ func (t *TurnRunner) Run(ctx context.Context, req chatCommon.TurnRequest) (chatC
 	timeout := time.Duration(pCommon.GetEnvIntDefault(hCommon.ChatRunTimeout, hCommon.AgentRunTimeout)) * time.Second
 	runCtx, runCancel := context.WithTimeout(streamCtx, timeout)
 	defer runCancel()
-
-	runCtx = observatory.WithTurn(runCtx, turn.Cmd.TurnID, req.StartAt)
 
 	// 5.会话建档
 	sess, jErr := t.journal.Begin(runCtx, turn)

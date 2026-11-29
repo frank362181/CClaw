@@ -23,7 +23,7 @@ func GetTurnReporter() chatCommon.ITurnReporter {
 func (TurnReporter) Begin(ctx context.Context, cmd chatCommon.Command) (context.Context, *chatCommon.TurnTiming) {
 	start := pCommon.GetDatetimeUtilityInstance().GetNow()
 	scope := cCommon.NormalizeCompactId(cmd.TurnID)
-	return observatory.WithTurn(ctx, scope, start), &chatCommon.TurnTiming{TurnScope: scope}
+	return observatory.BeginTurn(ctx, scope, start), &chatCommon.TurnTiming{TurnScope: scope}
 }
 
 func (TurnReporter) End(ctx context.Context, turnTiming *chatCommon.TurnTiming, firstVisibleMs int64, reply chatCommon.Reply, err error, startAt time.Time) {

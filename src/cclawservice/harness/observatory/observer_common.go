@@ -1,6 +1,6 @@
 /*
 * 定义observer需要的所有数据类型,但常量定义在observer_const.go文件中
- */
+**/
 
 package observatory
 
@@ -93,4 +93,58 @@ type TurnTiming struct {
 	ReplyRunes int
 	TotalMs    int64
 	Err        string
+}
+
+// ProbeEvent 协商探测事件
+type ProbeEvent struct {
+	TurnID     string
+	Attempt    int
+	Round      int
+	Seq        int
+	Tool       string
+	ArgsDigest string
+	ArgsBytes  int
+	Outcome    ProbeOutcome
+	ElapsedMs  int64
+	OutBytes   int
+	OutDigest  string
+	OutHead    string
+	Rule       string
+}
+
+// NegotiationEvent 一轮协商最终结论
+type NegotiationEvent struct {
+	TurnID     string
+	SkillId    string
+	Decision   NegotiationDecision
+	ReasonCode string
+	Rounds     int
+	ElapsedMs  int64
+}
+
+// ApprovalEvent 审批事件
+type ApprovalEvent struct {
+	TurnID       string
+	Kind         string
+	RequestedAt  int64
+	DecidedAt    int64
+	Decision     ApprovalDecision
+	WaitedMs     int64
+	OperatorHash string
+	TaskCount    int
+	WarningCount int
+	Reason       string
+}
+
+// DenyEvent 权限拒绝审计事件:tool_configured_rule / executeOne发出
+type DenyEvent struct {
+	TurnID     string
+	SessionID  string
+	State      string // negotiation / execution
+	Tool       string
+	Rule       string
+	PathDigest string
+	PathMasked string
+	Reason     string
+	Sensitive  bool // 命中denyRoots 等敏感规则
 }

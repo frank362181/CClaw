@@ -14,34 +14,42 @@ import (
 	pCommon "my.favorite/platformutility/common"
 )
 
+// Observatory 可观测性的统一结构体
+type Observatory struct {
+	onToken onTokenEvent // token使用量的observer,nil时为关闭,agent启动时注册
+
+	onLLMTiming  onLLMTimingEvent
+	onTurnTiming onTurnTimingEvent
+}
+
+// 全局统一的可观测性实例
+var observatoryInstance = pCommon.GetSingleton(func() *Observatory {
+	observer := &Observatory{
+		onToken: onObservePrompt, // 注册token使用量的函数
+
+		onLLMTiming:  observerLlmTiming,
+		onTurnTiming: observerTurnTiming,
+	}
+
+	return observer
+}).Instance()
+
 // =========================codes block for token usage ====================
 
-func RegisterTokenObserver() {
-	setupTokenObserver()
+// GetTokenSnapShot 返回当前统计数据的快照
+func GetTokenSnapShot() PromptCacheSummary {
+	return getTokenSnapShot()
 }
 
-// TokenSnapShot 返回当前统计数据的快照
-func TokenSnapShot() PromptCacheSummary {
-	return tokenSnapShot()
-}
-
-// LogPromptCacheSummary 输出一行info汇总(按模型细分,便于判断 有些模型不支持缓存)
-func LogPromptCacheSummary() {
-	logPromptCacheSummary()
-}
-
+// OnTokenUsage 登记token的使用情况
 func OnTokenUsage(provider dataobject.TLlm, stream bool, u *llmproto.ChatCompletionUsage) {
-	reportTokenUsage(provider, stream, u)
+	reportTokenUsage(provider, stream, u, observatoryInstance.onToken)
 }
 
 // ======================== block are for calling timing =================
 
-func RegisterTimingObserver() {
-	setupTimingObserver()
-}
-
-// WithTurn 把回合归因挂到 ctx(返回新 ctx,不修改入参),供底层埋点回填 TurnScope 与 StartOffsetMs
-func WithTurn(ctx context.Context, scope string, start time.Time) context.Context {
+// BeginTurn 把回合归因挂到 ctx(返回新 ctx,不修改入参),供底层埋点回填 TurnScope 与 StartOffsetMs
+func BeginTurn(ctx context.Context, scope string, start time.Time) context.Context {
 	return withTurn(ctx, scope, start.UnixMilli())
 }
 
@@ -67,7 +75,7 @@ func OnLlmTiming(ctx context.Context, llm dataobject.TLlm, stream bool, lastToke
 		timing.Err = err.Error()
 	}
 
-	reportLlmTiming(ctx, timing)
+	reportLlmTiming(ctx, timing, observatoryInstance.onLLMTiming)
 }
 
 func OnTurnTiming(ctx context.Context, turnTiming TurnTiming, turnStart time.Time, firstVisibleMs int64, reply string, err error) {
@@ -79,5 +87,5 @@ func OnTurnTiming(ctx context.Context, turnTiming TurnTiming, turnStart time.Tim
 		turnTiming.Err = err.Error()
 	}
 
-	reportTurnTiming(ctx, turnTiming)
+	reportTurnTiming(ctx, turnTiming, observatoryInstance.onTurnTiming)
 }

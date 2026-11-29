@@ -344,8 +344,8 @@ CREATE TABLE t_artifact (
 CREATE UNIQUE INDEX uk_t_artifact_rev ON t_artifact(turn_id, name, rev);
 
 CREATE TABLE IF NOT EXISTS t_intention_decision (
-                                                    ID         INTEGER PRIMARY KEY AUTOINCREMENT,
-                                                    turn_id    VARCHAR(64) NOT NULL UNIQUE,
+    ID         INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id    VARCHAR(64) NOT NULL UNIQUE,
     skill_id   VARCHAR(16) NOT NULL DEFAULT '',
     decision   VARCHAR(24) NOT NULL,
     reason     VARCHAR(512) NOT NULL DEFAULT '',
@@ -354,6 +354,59 @@ CREATE TABLE IF NOT EXISTS t_intention_decision (
     elapsed_ms INTEGER     NOT NULL DEFAULT 0,
     created_at INTEGER     NOT NULL DEFAULT 0
 );
+
+-- 可观测性相关的表
+CREATE TABLE IF NOT EXISTS t_negotiation_probe (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id VARCHAR(64) NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    round INTEGER NOT NULL DEFAULT 1,
+    seq INTEGER NOT NULL DEFAULT 0,
+    tool VARCHAR(64) NOT NULL,
+    args_digest CHAR(16),
+    args_bytes INTEGER NOT NULL DEFAULT 0,
+    outcome VARCHAR(24) NOT NULL,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    out_bytes INTEGER NOT NULL DEFAULT 0,
+    out_digest CHAR(16), out_head VARCHAR(200),
+    rule VARCHAR(64),
+    created_at INTEGER NOT NULL
+    );
+CREATE INDEX IF NOT EXISTS idx_t_probe_turn ON t_negotiation_probe(turn_id);
+CREATE INDEX IF NOT EXISTS idx_t_probe_time ON t_negotiation_probe(created_at);
+
+CREATE TABLE IF NOT EXISTS t_approval (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id VARCHAR(64) NOT NULL,
+    kind VARCHAR(24) NOT NULL,
+    requested_at INTEGER NOT NULL,
+    decided_at INTEGER,
+    decision VARCHAR(24),
+    waited_ms INTEGER NOT NULL DEFAULT 0,
+    operator_hash CHAR(16),
+    task_count INTEGER NOT NULL DEFAULT 0,
+    wave_count INTEGER NOT NULL DEFAULT 0,
+    warning_count INTEGER NOT NULL DEFAULT 0,
+    reason VARCHAR(200),
+    created_at INTEGER NOT NULL
+    );
+CREATE UNIQUE INDEX IF NOT EXISTS uk_t_approval_turn ON t_approval(turn_id, kind);
+
+CREATE TABLE IF NOT EXISTS t_audit_deny (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id VARCHAR(64),
+    session_id VARCHAR(64),
+    stage VARCHAR(16) NOT NULL,
+    tool VARCHAR(64) NOT NULL,
+    rule VARCHAR(64) NOT NULL,
+    path_digest CHAR(16),
+    path_masked VARCHAR(256),
+    reason VARCHAR(400),
+    sensitive INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+    );
+CREATE INDEX IF NOT EXISTS idx_t_deny_turn ON t_audit_deny(turn_id);
+CREATE INDEX IF NOT EXISTS idx_t_deny_time ON t_audit_deny(created_at);
 
 COMMIT;
 
