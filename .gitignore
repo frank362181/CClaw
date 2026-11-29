@@ -36,6 +36,7 @@ secret*.*
 # 注意:库文件本体(cclaw.db / id_cache.db)目前仍纳管,如需一并忽略请另行 git rm --cached。
 *.db-wal
 *.db-shm
+*.db
 
 ### tmp文件 & 文件夹
 .tmp-go-cache/
