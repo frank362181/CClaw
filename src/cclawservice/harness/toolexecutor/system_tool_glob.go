@@ -19,14 +19,14 @@ type GlobSystemTool struct {
 	toolExecutor IToolExecutedWrapper
 }
 
-func NewGlobSystemTool(toolSpec ToolSpec, workRoot, scope string, rules ToolConfigRules) (toolcontract.ISystemTool, error) {
+func NewGlobSystemTool(toolSpec ToolSpec, workRoot, scope, sessionId, turnId, sender string, rules ToolConfigRules) (toolcontract.ISystemTool, error) {
 	if strings.EqualFold(toolSpec.Name, SystemToolGlob.String()) {
 		return nil, exception.UnMatchErrorEx2("system tool: tool mismatch,want %s,got %s", SystemToolGlob.String(), toolSpec.Name)
 	}
 
 	// 获取系统工具的系统配置信息
 	toolProfile := LookupSystemToolProfile(SystemToolGlob.String())
-	env := NewToolEnv(GetScriptsResolver(map[string]ToolSpec{SystemToolGlob.String(): toolSpec}), workRoot, scope, rules)
+	env := NewToolEnv(GetScriptsResolver(map[string]ToolSpec{SystemToolGlob.String(): toolSpec}), workRoot, scope, sessionId, turnId, sender, rules)
 	return &GlobSystemTool{
 		BaseTool: toolcontract.BaseTool{
 			ToolName: toolSpec.Name,
@@ -61,7 +61,7 @@ func (t *GlobSystemTool) Call(ctx context.Context, input map[string]any, cc tool
 		return nil, err
 	}
 
-	outcomes := t.toolExecutor.RunAll(ctx, t.toolEnv, []ToolInvocation{{
+	outcomes := t.toolExecutor.RunAll(ctx, t.toolEnv, cc.SessionId, []ToolInvocation{{
 		Seq: 1,
 		Call: llmproto.ToolCall{
 			ID:   "locate-glob-1",

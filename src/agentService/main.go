@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 
 	_ "my.favorite/agentService/docs"
@@ -49,6 +50,39 @@ func getConfigFileName() string {
 	return candidates[0]
 }
 
+func run() int {
+	logging.LogInfoF(VersionString)
+	logging.LogInfoF("boot: pid=%d, addr=%s,build=%s", os.Getegid(), "", VersionString)
+
+	mainApp := cclawservice.NewMainApp(VersionString, getConfigFileName())
+	defer mainApp.Destroy()
+
+	steps := []struct {
+		name string
+		run  func() error
+	}{
+		{"Init", mainApp.Init},
+		{"SetupHealthController", mainApp.SetupHealthController},
+		{"SetupLoginController", mainApp.SetupLoginController},
+		{"SetupAgentController", mainApp.SetupAgentController},
+		{"SetupChatController", mainApp.SetupChatController},
+		{"SetupServer", mainApp.SetupServer},
+		{"Startup", mainApp.Startup},
+	}
+
+	for _, step := range steps {
+		if err := step.run(); err != nil {
+			logging.LogErrorF("startup failed at '%s' failed: %s", step.name, err.Error())
+			return 1 // 关键代码,不在进入到Shutdown等推出新皓
+		}
+	}
+
+	logging.LogInfoF("service ready: pid=%d,addr=%s", os.Getpid(), "")
+	mainApp.Shutdown()
+
+	return 0
+}
+
 /*==================================================
 *                  应用入口函数
 **/
@@ -64,50 +98,52 @@ func getConfigFileName() string {
 // @in							header
 // @name						AUTHORIZATION
 func main() {
-	versionString := VersionString
-	logging.LogInfoF(versionString)
+	//versionString := VersionString
+	//logging.LogInfoF(versionString)
+	//
+	//configFileName := getConfigFileName()
+	//mainApp := cclawservice.NewMainApp(configFileName)
+	//defer mainApp.Destroy()
+	//
+	//fail := func(stage string, err error) {
+	//	logging.LogErrorF("startup failed at %s, error=%s", stage, err.Error())
+	//}
+	//
+	//if err := mainApp.Init(); err != nil {
+	//	fail("Init", err)
+	//}
+	//
+	//// 添加 health controller
+	//if err := mainApp.SetupHealthController(); err != nil {
+	//	fail("SetupHealthController", err)
+	//}
+	//
+	//if err := mainApp.SetupLoginController(); err != nil {
+	//	fail("SetupLoginController", err)
+	//}
+	//
+	//// 添加 agent 管理控制器(须在登录控制器之后安装,以复用认证 interceptor)
+	//if err := mainApp.SetupAgentController(); err != nil {
+	//	fail("SetupAgentController", err)
+	//}
+	//
+	//// 添加聊天控制器(复用认证 interceptor,POST /api/chat)
+	//if err := mainApp.SetupChatController(); err != nil {
+	//	fail("SetupChatController", err)
+	//}
+	//
+	//// 1. setup server
+	//if err := mainApp.SetupServer(); err != nil {
+	//	fail("SetupServer", err)
+	//}
+	//
+	//// 2. start the server（启动失败（如端口被占用）时直接返回，defer mainApp.Destroy() 会完成资源清理）
+	//if err := mainApp.Startup(); err != nil {
+	//	fail("Startup", err)
+	//}
+	//
+	//// 3. wait the exit signal
+	//mainApp.Shutdown()
 
-	configFileName := getConfigFileName()
-	mainApp := cclawservice.NewMainApp(configFileName)
-	defer mainApp.Destroy()
-
-	fail := func(stage string, err error) {
-		logging.LogErrorF("startup failed at %s, error=%s", stage, err.Error())
-	}
-
-	if err := mainApp.Init(); err != nil {
-		fail("Init", err)
-	}
-
-	// 添加 health controller
-	if err := mainApp.SetupHealthController(); err != nil {
-		fail("SetupHealthController", err)
-	}
-
-	if err := mainApp.SetupLoginController(); err != nil {
-		fail("SetupLoginController", err)
-	}
-
-	// 添加 agent 管理控制器(须在登录控制器之后安装,以复用认证 interceptor)
-	if err := mainApp.SetupAgentController(); err != nil {
-		fail("SetupAgentController", err)
-	}
-
-	// 添加聊天控制器(复用认证 interceptor,POST /api/chat)
-	if err := mainApp.SetupChatController(); err != nil {
-		fail("SetupChatController", err)
-	}
-
-	// 1. setup server
-	if err := mainApp.SetupServer(); err != nil {
-		fail("SetupServer", err)
-	}
-
-	// 2. start the server（启动失败（如端口被占用）时直接返回，defer mainApp.Destroy() 会完成资源清理）
-	if err := mainApp.Startup(); err != nil {
-		fail("Startup", err)
-	}
-
-	// 3. wait the exit signal
-	mainApp.Shutdown()
+	os.Exit(run())
 }

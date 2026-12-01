@@ -141,11 +141,11 @@ var (
 		Silent: true,
 	})
 
-	// ChatNotActiveKind 中断请求时目标会话没有进行中的聊天。HTTP 400。
+	// ChatNotActiveKind 中断请求时目标会话没有进行中的聊天,资源不存在/已结束,HTTP 409
 	ChatNotActiveKind = apperr.Register(apperr.Kind{
 		Name:       "chat.not_active",
 		Code:       codeChatNotActive,
-		HTTPStatus: http.StatusBadRequest,
+		HTTPStatus: http.StatusConflict,
 		Msg:        "当前会话没有进行中的聊天",
 	})
 

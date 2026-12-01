@@ -280,9 +280,9 @@ func (p PlanState) SortedArtifacts() []string {
 // ISopToolInvoker 执行一次工具调用,返回原始的JSON文本
 type ISopToolInvoker interface {
 	// InvokeRaw 直接透传模型给的参数JSON
-	InvokeRaw(ctx context.Context, toolName, argsJson string) (string, error)
+	InvokeRaw(ctx context.Context, sessionId, toolName, argsJson string) (string, error)
 
-	Invoke(ctx context.Context, toolName string, args map[string]string) (string, error)
+	Invoke(ctx context.Context, sessionId, toolName string, args map[string]string) (string, error)
 }
 
 // PlanResumer 从库里读回一轮计划

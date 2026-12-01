@@ -68,6 +68,8 @@ const (
 
 	RelativeGetSessions     = "/GetSessions"
 	RelativeGetSessionTurns = "/GetSessionTurns"
+
+	RelativeMetricsUrl = "/metrics" //获取可观测性的结果数据
 )
 
 // PlanMode 是单轮聊天,还是plan mode

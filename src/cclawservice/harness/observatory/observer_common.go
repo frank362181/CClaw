@@ -97,8 +97,10 @@ type TurnTiming struct {
 
 // ProbeEvent 协商探测事件
 type ProbeEvent struct {
+	SessionID  string
 	TurnID     string
 	Attempt    int
+	MaxRounds  int
 	Round      int
 	Seq        int
 	Tool       string
@@ -114,6 +116,7 @@ type ProbeEvent struct {
 
 // NegotiationEvent 一轮协商最终结论
 type NegotiationEvent struct {
+	Attempt    int // 第几次尝试
 	TurnID     string
 	SkillId    string
 	Decision   NegotiationDecision
@@ -125,6 +128,7 @@ type NegotiationEvent struct {
 // ApprovalEvent 审批事件
 type ApprovalEvent struct {
 	TurnID       string
+	SessionId    string
 	Kind         string
 	RequestedAt  int64
 	DecidedAt    int64
@@ -132,19 +136,22 @@ type ApprovalEvent struct {
 	WaitedMs     int64
 	OperatorHash string
 	TaskCount    int
+	WaveCount    int
 	WarningCount int
 	Reason       string
 }
 
 // DenyEvent 权限拒绝审计事件:tool_configured_rule / executeOne发出
 type DenyEvent struct {
-	TurnID     string
-	SessionID  string
-	State      string // negotiation / execution
-	Tool       string
-	Rule       string
-	PathDigest string
-	PathMasked string
-	Reason     string
-	Sensitive  bool // 命中denyRoots 等敏感规则
+	Attempt      int
+	TurnID       string
+	SessionID    string
+	OperatorHash string
+	Stage        string // negotiation / execution
+	Tool         string
+	Rule         string
+	PathDigest   string
+	PathMasked   string
+	Reason       string
+	Sensitive    bool // 命中denyRoots 等敏感规则
 }

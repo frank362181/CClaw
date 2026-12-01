@@ -345,21 +345,26 @@ CREATE UNIQUE INDEX uk_t_artifact_rev ON t_artifact(turn_id, name, rev);
 
 CREATE TABLE IF NOT EXISTS t_intention_decision (
     ID         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id VARCHAR(64) NOT NULL,
     turn_id    VARCHAR(64) NOT NULL UNIQUE,
+    attempt  INTEGER NOT NULL,
     skill_id   VARCHAR(16) NOT NULL DEFAULT '',
     decision   VARCHAR(24) NOT NULL,
     reason     VARCHAR(512) NOT NULL DEFAULT '',
     missing    VARCHAR(512) NOT NULL DEFAULT '',
     rounds     INTEGER     NOT NULL DEFAULT 0,
     elapsed_ms INTEGER     NOT NULL DEFAULT 0,
+    operator_hash VARCHAR(64) NOT NULL,
     created_at INTEGER     NOT NULL DEFAULT 0
 );
 
 -- 可观测性相关的表
 CREATE TABLE IF NOT EXISTS t_negotiation_probe (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id VARCHAR(64) NOT NULL,
     turn_id VARCHAR(64) NOT NULL,
     attempt INTEGER NOT NULL DEFAULT 1,
+    max_rounds INTEGER NOT NULL DEFAULT 0,
     round INTEGER NOT NULL DEFAULT 1,
     seq INTEGER NOT NULL DEFAULT 0,
     tool VARCHAR(64) NOT NULL,
@@ -376,26 +381,39 @@ CREATE INDEX IF NOT EXISTS idx_t_probe_turn ON t_negotiation_probe(turn_id);
 CREATE INDEX IF NOT EXISTS idx_t_probe_time ON t_negotiation_probe(created_at);
 
 CREATE TABLE IF NOT EXISTS t_approval (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    turn_id VARCHAR(64) NOT NULL,
+                                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                          turn_id VARCHAR(64) NOT NULL,
     kind VARCHAR(24) NOT NULL,
-    requested_at INTEGER NOT NULL,
-    decided_at INTEGER,
+    session_id VARCHAR(64),                    -- A7:审计按会话串联
+    requested_at INTEGER NOT NULL,             -- A2:秒
+    decided_at INTEGER,                        -- A2:秒
     decision VARCHAR(24),
     waited_ms INTEGER NOT NULL DEFAULT 0,
-    operator_hash CHAR(16),
+    operator_hash VARCHAR(64),                 -- A9:64位hex
     task_count INTEGER NOT NULL DEFAULT 0,
     wave_count INTEGER NOT NULL DEFAULT 0,
     warning_count INTEGER NOT NULL DEFAULT 0,
-    reason VARCHAR(200),
+    reason VARCHAR(400),
     created_at INTEGER NOT NULL
     );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_t_approval_turn ON t_approval(turn_id, kind);
+CREATE INDEX IF NOT EXISTS idx_t_approval_session ON t_approval(session_id);
+
+-- A9/A10:长度口径
+-- t_negotiation_probe: args_digest VARCHAR(64), out_digest VARCHAR(64), out_head VARCHAR(512)
+-- t_audit_deny:        path_digest VARCHAR(64), path_masked VARCHAR(512), reason VARCHAR(512)
+CREATE INDEX IF NOT EXISTS idx_t_probe_turn  ON t_negotiation_probe(turn_id);
+CREATE INDEX IF NOT EXISTS idx_t_probe_time  ON t_negotiation_probe(created_at);
+CREATE INDEX IF NOT EXISTS idx_t_deny_turn   ON t_audit_deny(turn_id);
+CREATE INDEX IF NOT EXISTS idx_t_deny_time   ON t_audit_deny(created_at);
+CREATE INDEX IF NOT EXISTS idx_t_deny_session ON t_audit_deny(session_id);
 
 CREATE TABLE IF NOT EXISTS t_audit_deny (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    attempt INTEGER NOT NULL,
     turn_id VARCHAR(64),
     session_id VARCHAR(64),
+    operator_hash VARCHAR(64) NOT NULL DEFAULT 0,
     stage VARCHAR(16) NOT NULL,
     tool VARCHAR(64) NOT NULL,
     rule VARCHAR(64) NOT NULL,

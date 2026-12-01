@@ -20,8 +20,9 @@ import (
 
 // ApprovalResponse 用户在UI界面上的审批结论
 type ApprovalResponse struct {
-	Approval bool   // true -> 确认/执行;false= 取消
-	Value    string // 非空 = 用户改写
+	Approval    bool   // true -> 确认/执行;false= 取消
+	Value       string // 非空 = 用户改写
+	Interrupted bool   // true = 用户点"停止" / 客户端断开,而非"拒绝"
 }
 
 type ApprovalRegistry struct {
@@ -110,7 +111,7 @@ func (r *ApprovalRegistry) Cancel(sender, turnId string) {
 
 	for _, ch := range pending {
 		select {
-		case ch <- ApprovalResponse{Approval: false}:
+		case ch <- ApprovalResponse{Approval: false, Interrupted: true}: // <- 带中断语义
 		}
 	}
 }

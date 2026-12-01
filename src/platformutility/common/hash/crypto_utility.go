@@ -35,6 +35,15 @@ func Sha1Sum(input string, length int) string {
 	return hex.EncodeToString(sum[:length])
 }
 
+func Sha256Ex(input string) string {
+	shaStr, err := SHA256(input)
+	if err != nil {
+		return input
+	}
+
+	return shaStr
+}
+
 func SHA256(input string) (string, error) {
 	input = strings.TrimSpace(input)
 	if len(input) == 0 {

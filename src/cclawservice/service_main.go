@@ -18,6 +18,7 @@ import (
 	selfController "my.favorite/cclawservice/controller"
 	hCommon "my.favorite/cclawservice/harness/common"
 	"my.favorite/cclawservice/harness/ctxmgr"
+	"my.favorite/cclawservice/harness/observatory"
 	selfInterceptor "my.favorite/cclawservice/interceptor"
 	"my.favorite/cclawservice/model/repo"
 	"my.favorite/cclawservice/runtime"
@@ -34,7 +35,6 @@ import (
 	"my.favorite/platformutility/memory_db/common"
 	"my.favorite/platformutility/webbase"
 	"my.favorite/platformutility/webbase/middleware/basic"
-	"my.favorite/platformutility/webbase/middleware/controller"
 	"my.favorite/platformutility/webbase/middleware/filter"
 	"my.favorite/platformutility/webbase/middleware/interceptor"
 
@@ -42,6 +42,8 @@ import (
 )
 
 type ServiceMain struct {
+	version string
+
 	//系统配置
 	configFileName string
 	configHelper   *config.ConfigurationHelper
@@ -66,8 +68,10 @@ type ServiceMain struct {
 }
 
 // NewMainApp 相当于构造函数
-func NewMainApp(confFileName string) *ServiceMain {
+func NewMainApp(versionString string, confFileName string) *ServiceMain {
 	return &ServiceMain{
+		version: versionString,
+
 		configFileName: strings.TrimSpace(confFileName),
 		configHelper:   nil,
 		baseRouter:     nil,
@@ -139,9 +143,7 @@ func (m *ServiceMain) Init() error {
 
 	m.setupSwaggerController()
 
-	//observatory.InitializesObservatory()
-	//observatory.RegisterTokenObserver()  //注册token用量观测函数
-	//observatory.RegisterTimingObserver() //注册时间维度的可观测函数
+	observatory.RegisterObservatory(m.database, observatory.RedactConfig{Enabled: true, RedactDB: true, DryRun: false})
 
 	return nil
 }
@@ -150,7 +152,10 @@ func (m *ServiceMain) SetupHealthController() error {
 	err := m.baseRouter.SetupController(
 		webbase.HttpMethodGet,
 		cCommon.RelativeHealthUrl,
-		controller.GetHealthController().OK,
+		selfController.GetProjectHealthController(m.version, map[string]func() error{
+			"db_detector":    m.database.Ping,
+			"redis_detector": m.memoryDB.PingMemoryDb,
+		}).Health,
 	)
 	if err != nil {
 		logging.LogErrorF("[SetupHealthController] failed to setup health controller,err:%s", err.Error())

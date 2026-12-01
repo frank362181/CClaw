@@ -90,7 +90,7 @@ func (l *ToolLoop) Run(ctx context.Context, st *chatCommon.TurnState, sink cComm
 
 		st.AppendAssistant(reply)
 		toolInvocations := BindToolInvocation(reply.ToolCalls, seq)
-		outcomes := l.toolExecutor.RunAll(ctx, st.NewToolEnv(rules), toolInvocations, sink, st.Ledger)
+		outcomes := l.toolExecutor.RunAll(ctx, st.NewToolEnv(rules), st.Cmd.SessionId, toolInvocations, sink, st.Ledger)
 
 		// 计时汇总,单协程完成
 		if st.Timing != nil {

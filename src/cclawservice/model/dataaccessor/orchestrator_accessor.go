@@ -83,7 +83,7 @@ func (db *OrchestratorAccessor) SavePlan(plan *dataobject.TPlan) error {
 		}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"skill_id", "spec_json", "platter_json", "json_digest", "waves",
-			"task_count", "est_tokens", "est_latency_ms", "lint_ok", "updated_at",
+			"task_count", "est_tokens", "est_latency_ms", "material_files", "material_bytes", "lint_ok", "updated_at",
 		}),
 	}).Create(plan)
 	if result.Error != nil {
@@ -265,8 +265,9 @@ func (db *OrchestratorAccessor) SaveDecision(decision *dataobject.TIntentionDeci
 	}
 
 	err := db.gormDb.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "turn_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"skill_id", "decision", "reason", "missing", "rounds", "elapsed_ms"}),
+		Columns: []clause.Column{{Name: "turn_id"}, {Name: "attempt"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"session_id", "operator_hash", "skill_id", "decision", "reason", "missing", "rounds", "elapsed_ms"}),
 	}).Create(decision).Error
 	if err != nil {
 		return exception2.DatabaseExecErrEx2("OrchestratorAccessor:SaveDecision error:%s", err.Error())

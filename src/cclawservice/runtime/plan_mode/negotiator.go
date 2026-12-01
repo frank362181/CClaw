@@ -18,6 +18,7 @@ import (
 	cCommon "my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/common/llmproto"
 	"my.favorite/cclawservice/config"
+	"my.favorite/cclawservice/harness/observatory"
 	chatCommon "my.favorite/cclawservice/runtime/common"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/logging"
@@ -64,6 +65,9 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 	if maxRounds < 1 {
 		maxRounds = 1
 	}
+	req.MaxRounds = maxRounds
+
+	ctx = observatory.WithAttempt(ctx, req.Attempt)
 
 	// 总预算 + 每轮预算:避免一次LLM慢响应就将整个协商过程拖死
 	totalCtx, cancelTotal := context.WithTimeout(ctx, timeout)
@@ -149,9 +153,11 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 			continue
 		}
 
+		toolSeq := 0 // 每轮调用工具时,把attempt / round / seq贴到请求副本上
 		messages = append(messages, chatCommon.BuildAssistantMessage(reply.Content, reply.ToolCalls))
 		for _, call := range reply.ToolCalls {
 			toolCalls++
+			toolSeq++
 
 			if IsIntentionStart(call.Function.Name) {
 				parsed, err := ParseNegotiationStartArg(call.Function.Arguments, req.NegSpec)
@@ -174,6 +180,17 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 			terminalRejected++
 			if last {
 				logging.LogWarnF("plan negotiate: probe rejected in terminal round,turn=%s,round=%d,tool=%s", req.TurnID, round, call.Function.Name)
+
+				// 终止轮拒绝探测登记留痕,否则"为什么没表态"查不到
+				observatory.OnProbe(observatory.ProbeEvent{
+					TurnID:  req.TurnID,
+					Attempt: req.Attempt,
+					Round:   round,
+					Seq:     toolSeq,
+					Tool:    call.Function.Name,
+					Outcome: observatory.ProbeOutcomeTerminalRejected,
+					Rule:    "terminal_round",
+				})
 				messages = append(messages, chatCommon.BuildToolMessage(call.ID, `{"error":"terminal round: probe tools are disabled, you must call intention_start"}`))
 
 				if terminalRejected == 1 {
@@ -184,8 +201,11 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 			}
 
 			// 探测必须有独立的上下文
+			probeReq := req
+			probeReq.Seq = toolSeq
+			probeReq.Round = round
 			probeCtx, probeCancel := context.WithTimeout(totalCtx, minProbeTimeout)
-			body := ExecProbe(probeCtx, req, call)
+			body := ExecProbe(probeCtx, probeReq, call)
 			probeCancel()
 
 			messages = append(messages, chatCommon.BuildToolMessage(call.ID, pCommon.TruncateRunes(body, 4000, cCommon.TruncatedMarker)))

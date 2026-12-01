@@ -186,18 +186,20 @@ func (o *OrchestratorStorage) SavePlan(ctx context.Context, turnID, sessionID st
 	o.lock.Unlock()
 
 	return o.accessor.SavePlan(&dataobject.TPlan{
-		TurnId:       turnID,
-		SessionId:    sessionID,
-		SkillId:      plan.SkillID,
-		SpecJson:     string(specJson),
-		PlattenJson:  planJson,
-		JsonDigest:   plan_mode.GetFingerprintOfPlan(plan),
-		Waves:        plan.Waves,
-		TaskCount:    plan.TaskCount,
-		EstTokens:    plan.EstTokens,
-		EstLatencyMs: plan.EstLatency.Milliseconds(),
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		TurnId:        turnID,
+		SessionId:     sessionID,
+		SkillId:       plan.SkillID,
+		SpecJson:      string(specJson),
+		PlattenJson:   planJson,
+		JsonDigest:    plan_mode.GetFingerprintOfPlan(plan),
+		Waves:         plan.Waves,
+		TaskCount:     plan.TaskCount,
+		EstTokens:     plan.EstTokens,
+		EstLatencyMs:  plan.EstLatency.Milliseconds(),
+		MaterialBytes: plan.MaterialBytes,
+		MaterialFiles: plan.MaterialFiles,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	})
 }
 

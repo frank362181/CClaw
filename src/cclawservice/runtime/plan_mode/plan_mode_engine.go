@@ -10,15 +10,18 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	bizCommon "my.favorite/cclawservice/biz/common"
 	cCommon "my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/config"
 	hCommon "my.favorite/cclawservice/harness/common"
+	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/cclawservice/harness/toolexecutor"
 	"my.favorite/cclawservice/model/dataobject"
 	"my.favorite/cclawservice/runtime/cost"
 	pCommon "my.favorite/platformutility/common"
+	"my.favorite/platformutility/common/hash"
 	"my.favorite/platformutility/concurrency"
 	"my.favorite/platformutility/logging"
 )
@@ -122,6 +125,7 @@ func (engine *PlanModeEngine) Run(ctx context.Context, engineInput PlanModeEngin
 		PlanStorge: engine.storage,
 	})
 
+	ctx = observatory.WithStage(ctx, observatory.StageExecution) // 添加阶段标识
 	planResult, err := runner.Run(ctx, PlanRequest{
 		AgentId:      engineInput.AgentID,
 		TurnID:       engineInput.TurnID,
@@ -187,12 +191,24 @@ func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.Sk
 			scale.Files, suffix, float64(scale.Bytes)/(1024*1024),
 			cost.EstimateMaterialsToken(scale, defaultPlanArgs.ScaleSnapshot.MaterialTokensPerFile, defaultPlanArgs.ScaleSnapshot.MaterialTokensCapacity))
 	}
+	if plan.EstLatency > 0 {
+		preview += fmt.Sprintf(" / 预计耗时 ~%s", (plan.EstLatency / time.Second * time.Second).String())
+	}
 	sink.OnStatus("plan.preview", preview)
+
+	// 显示DAG
+	if payload, err := pCommon.MarshalJson(BuildDAG(plan)); err == nil {
+		sink.OnStatus("plan.dag", payload)
+	} else {
+		logging.LogWarnF("plan mode: marshal dag failed: turn=%s,error=%s", turnID, err.Error())
+	}
 
 	if len(plan.Targets) > 0 {
 		// 结构化明细:前端渲染
 		if payload, err := pCommon.MarshalJson(plan.Targets); err == nil {
 			sink.OnStatus("plan.targets", payload)
+		} else {
+			logging.LogWarnF("plan mode: marshal targets failed: turn=%s,error=%s", turnID, err.Error())
 		}
 	}
 
@@ -265,11 +281,14 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 	}
 
 	feedback := pCommon.BlankString
+	var result NegotiationResult
+	var err error
 	for attempt := 0; attempt <= retry; attempt++ {
-		result, err := engine.negotiator.Negotiate(ctx, NegotiationRequest{
+		result, err = engine.negotiator.Negotiate(ctx, NegotiationRequest{
 			TurnID:               input.TurnID,
 			SessionID:            input.SessionID,
 			Provider:             input.Provider,
+			Attempt:              attempt + 1,
 			Question:             input.Message,
 			SkillId:              input.SkillID,
 			SkillName:            input.SkillDoc.FrontMatter.Name,
@@ -288,11 +307,28 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 			result = NegotiationResult{Decision: DecisionFailed, Reason: err.Error()}
 		}
 
+		// 登记negotiate
+		observatory.OnNegotiate(observatory.NegotiationEvent{
+			Attempt:    attempt + 1,
+			TurnID:     input.TurnID,
+			SkillId:    input.SkillID,
+			Decision:   observatory.NegotiationDecision(result.Decision),
+			ReasonCode: result.Reason,
+			Rounds:     result.Rounds,
+			ElapsedMs:  result.ElapsedMs,
+		})
+
+		// 单点留痕,每次协商写协商结论
+		engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(result.Decision), attempt+1, result)
+
 		switch result.Decision {
 		case DecisionProceed:
 			if len(result.Targets) > 0 && len(UsableTargets(result.Targets)) == 0 && attempt < retry {
 				// 有targets但无任何可用目标 -> 按need_more_info打回
 				feedback = DemoteProceedFeedback()
+				result.Reason = feedback
+				result.Decision = DecisionValidateFailed
+				engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionValidateFailed), attempt+1, result)
 				logging.LogWarnF("plan mode:proceed without usable target,turn=%s,attempt=%d,targets=%d", input.TurnID, attempt+1, len(result.Targets))
 				continue
 			}
@@ -300,8 +336,11 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 			decoded, ok := input.NegSpec.ToSpec(result.Arg, input.SkillDoc.FrontMatter)
 			if !ok {
 				// proceed 却没有可用参数:按协商失败处理,不要带着空 spec 去建计划
-				logging.LogWarnF("plan mode:proceed without spec,turn=%s,attempt=%d,type=%T", input.TurnID, attempt+1, result.Arg)
 				feedback = "已判定为需要执行,但缺少必要参数;请用 " + IntentionToolStart + " 重新提交。"
+				result.Reason = feedback
+				result.Decision = DecisionValidateFailed
+				engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionValidateFailed), attempt+1, result)
+				logging.LogWarnF("plan mode:proceed without spec,turn=%s,attempt=%d,type=%T", input.TurnID, attempt+1, result.Arg)
 				continue
 			}
 			issues := input.NegSpec.Validate(decoded, input.SkillDoc.FrontMatter)
@@ -309,44 +348,67 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 				projectDir := decoded.Fields()["project_dir"]
 				materialsRoot := input.SystemToolExtraFacts["materials_root"]
 				if deniedPath, deniedErr := engine.checkReadPaths(input.NegSpec, decoded, input.Rules, input.WorkRoot); deniedErr != nil {
+					observatory.OnDeny(observatory.DenyEvent{
+						Attempt:    attempt + 1,
+						TurnID:     input.TurnID,
+						SessionID:  input.SessionID,
+						Stage:      observatory.StageNegotiation,
+						Tool:       "plan.path_guard",
+						Rule:       "read-outside-root",
+						PathDigest: hash.Sha256Ex(deniedPath),
+						PathMasked: observatory.MaskPath(deniedPath),
+						Reason:     deniedErr.Error(),
+						Sensitive:  false,
+					})
 					feedback = "材料目录不可用:" + deniedErr.Error() + "\n请向用户确认目录,或改用可访问的路径。"
+					result.Reason = feedback
+					result.Decision = DecisionValidateFailed
+					engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionValidateFailed), attempt+1, result)
 					logging.LogWarnF("plan mode: path denied,path=%s,turn=%s,dir=%s,error=%s", deniedPath, input.TurnID, projectDir, deniedErr.Error())
 					continue
 				}
 
 				if !pCommon.WithinRoots(projectDir, []string{materialsRoot}) {
 					feedback = "材料目录必须位于材料根目录内:" + materialsRoot + "\n请确认目录,或改用材料根下的子目录。"
+					result.Reason = feedback
+					result.Decision = DecisionValidateFailed
+					engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionValidateFailed), attempt+1, result)
 					logging.LogWarnF("plan mode:project dir outside materials root,turn=%s,dir=%s,root=%s",
 						input.TurnID, projectDir, materialsRoot)
 					continue
 				}
 				targets := MarkPrimaryTargetWithDefault(result.Targets, projectDir)
 
-				engine.reportDecision(ctx, input.TurnID, input.SkillID, string(DecisionProceed), result)
+				engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionProceed), attempt+1, result)
 				return NegotiationOutput{Ready: true, Spec: decoded, Targets: targets, Warnings: BuildTargetWarnings(targets, projectDir)}
 			}
 
+			// 此时参数不能满足要求
 			feedback = input.NegSpec.FormatIssues(issues)
 			if strings.TrimSpace(feedback) == pCommon.BlankString {
 				feedback = "参数不满足要求:" + strings.Join(issues, ",")
 			}
+			result.Reason = feedback
+			result.Decision = DecisionValidateFailed
+			engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionValidateFailed), attempt+1, result)
 			logging.LogWarnF("plan mode:spec rejected,turn=%s,attempt=%d,issues=%d", input.TurnID, attempt+1, len(issues))
 			continue
 		case DecisionNeedMoreInfo:
 			if usable := UsableTargets(result.Targets); len(usable) > 0 && attempt < retry {
 				// 确保只要存在一个就退回proceed,而非need_more_info
+				engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionValidateFailed), attempt+1, result)
 				feedback = PromptNeedMoreInfoFeedback(usable[0])
 				logging.LogWarnF("plan mode:need_more_info promoted,usable=%d,turn=%s,attempt=%d", len(usable), input.TurnID, attempt+1)
 				continue
 			}
-			engine.reportDecision(ctx, input.TurnID, input.SkillID, string(DecisionNeedMoreInfo), result)
+			engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionNeedMoreInfo), attempt+1, result)
 			return NegotiationOutput{End: true, Answer: NeedMoreInfoText(result)}
 		case DecisionNotApplicable:
-			engine.reportDecision(ctx, input.TurnID, input.SkillID, string(DecisionNotApplicable), result)
+			engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionNotApplicable), attempt+1, result)
 			logging.LogInfoF("plan mode:not applicable,turn=%s,reason=%s", input.TurnID, result.Reason)
 			return NegotiationOutput{} // 用户仅在问用法/概念：单轮聊天就能解决问题
 		default:
-			engine.reportDecision(ctx, input.TurnID, input.SkillID, string(DecisionFailed), result)
+			engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionFailed), attempt+1, result)
 			logging.LogInfoF("plan mode:negotiate failed,turn=%s,reason=%s", input.TurnID, result.Reason)
 
 			if input.Sink != nil {
@@ -360,7 +422,9 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 	}
 
 	// 重试用尽:明确告诉用户缺了什么,而不是静默退回
-	engine.reportDecision(ctx, input.TurnID, input.SkillID, string(DecisionValidateFailed), NegotiationResult{Decision: DecisionValidateFailed, Reason: feedback})
+	result.Reason = feedback
+	result.Decision = DecisionValidateFailed
+	engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionValidateFailed), retry+1, result)
 	return NegotiationOutput{End: true, Answer: "材料信息不完整,暂时无法执行。\n" + feedback}
 }
 
@@ -368,7 +432,7 @@ func (engine *PlanModeEngine) forceSpec(ctx context.Context, input NegotiationIn
 	candidate, issues := input.NegSpec.Default(input.SkillDoc.FrontMatter)
 	if len(issues) > 0 {
 		reason := input.NegSpec.FormatIssues(issues)
-		engine.reportDecision(ctx, input.TurnID, input.SkillID, string(DecisionValidateFailed), NegotiationResult{Reason: reason})
+		engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionValidateFailed), 0, NegotiationResult{Reason: reason})
 
 		// force语义:不静默回退,明确报错
 		userText := input.NegSpec.FormatIssuesForUser(issues)
@@ -379,23 +443,26 @@ func (engine *PlanModeEngine) forceSpec(ctx context.Context, input NegotiationIn
 		return NegotiationOutput{End: true, Answer: "force模式参数不可用(请检查[negotiation.projectDir]配置项):\n" + userText}
 	}
 
-	engine.reportDecision(ctx, input.TurnID, input.SkillID, string(DecisionProceed), NegotiationResult{Decision: "force mode"})
+	engine.reportDecision(ctx, input.SessionID, input.TurnID, input.Sender, input.SkillID, string(DecisionProceed), 0, NegotiationResult{Decision: "force mode"})
 	return NegotiationOutput{Ready: true, Spec: candidate}
 }
 
-func (engine *PlanModeEngine) reportDecision(ctx context.Context, turnID, skillId, decision string, result NegotiationResult) {
+func (engine *PlanModeEngine) reportDecision(ctx context.Context, sessionId, turnID, sender, skillId, decision string, attempt int, result NegotiationResult) {
 	if engine.storage == nil {
 		return
 	}
 
 	engine.storage.SaveDecision(ctx, dataobject.TIntentionDecision{
-		TurnId:    turnID,
-		SkillId:   skillId,
-		Decision:  decision,
-		Reason:    pCommon.TruncateRunes(result.Reason, 480, cCommon.TruncatedMarker),
-		Missing:   pCommon.TruncateRunes(strings.Join(result.Missing, ","), 480, cCommon.TruncatedMarker),
-		Rounds:    result.Rounds,
-		ElapsedMs: result.ElapsedMs,
+		SessionId:    sessionId,
+		TurnId:       turnID,
+		Attempt:      attempt,
+		SkillId:      skillId,
+		Decision:     decision,
+		Reason:       pCommon.TruncateRunes(result.Reason, 480, cCommon.TruncatedMarker),
+		Missing:      pCommon.TruncateRunes(strings.Join(result.Missing, ","), 480, cCommon.TruncatedMarker),
+		Rounds:       result.Rounds,
+		OperatorHash: hash.Sha256Ex(sender),
+		ElapsedMs:    result.ElapsedMs,
 	})
 }
 

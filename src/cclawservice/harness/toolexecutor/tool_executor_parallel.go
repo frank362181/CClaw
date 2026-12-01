@@ -39,11 +39,16 @@ func NewRoundExecutorParallel(runner IScriptRunner) IToolExecutedWrapper {
 	}
 }
 
-func (pe *parallelExecutor) RunAll(ctx context.Context, env ToolEnv, invocations []ToolInvocation,
+func (pe *parallelExecutor) RunAll(ctx context.Context, env ToolEnv, sessionId string, invocations []ToolInvocation,
 	sink cCommon.IToolEventSink, ledger IToolLedger) []ToolOutcome {
 
 	if len(invocations) == 0 {
 		return nil
+	}
+
+	// 审计需要会话标识(t_audit_deny.session_id):调用方没显式给时才回退到入参
+	if strings.TrimSpace(env.SessionID) == pCommon.BlankString {
+		env.SessionID = strings.TrimSpace(sessionId)
 	}
 
 	scopeName := strings.TrimSpace(env.ScopeName)
@@ -82,7 +87,7 @@ func (pe *parallelExecutor) RunAll(ctx context.Context, env ToolEnv, invocations
 		close(lines)
 		logging.LogWarnF("tool executor: %s event forwarder unavailable(%s), fallback to serial", scopeName, err.Error())
 
-		return (&serialExecutor{core: pe.core}).RunAll(ctx, env, invocations, sink, ledger)
+		return (&serialExecutor{core: pe.core}).RunAll(ctx, env, sessionId, invocations, sink, ledger)
 	}
 
 	// 按index 写回,保证返回顺序==模型声明顺序

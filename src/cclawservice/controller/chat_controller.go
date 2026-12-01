@@ -236,7 +236,7 @@ func (cc *ChatController) ChatStream(c *gin.Context) {
 
 	// cmd.TurnID 已由NewCommand 保证非空
 	presenter, ok := NewSSEPresenter(c, cmd.TurnID, func(turnID string) {
-		_ = chatService.Interrupt(cmd.Sender, turnID)
+		_ = chatService.Interrupt(cmd.Sender, cmd.SessionId, turnID)
 	})
 	if !ok {
 		return
@@ -324,7 +324,7 @@ func (cc *ChatController) InterruptChat(c *gin.Context) {
 		return
 	}
 
-	if err := chatService.Interrupt(loginSession.LoginName, req.TurnId); err != nil {
+	if err := chatService.Interrupt(loginSession.LoginName, req.SessionId, req.TurnId); err != nil {
 		respondChatError(c, err)
 		return
 	}

@@ -20,7 +20,8 @@ type SessionTurnsRequest struct {
 // ChatInterruptRequest 中断进行中的流式聊天所需参数
 // 仅需会话标识(turnId),对应发起聊天时 ChatRequest.turnId;发送者由服务端认证决定。
 type ChatInterruptRequest struct {
-	TurnId string `json:"turnId"` //会话标识,对应发起聊天时的 sessionId
+	SessionId string `json:"sessionId"`
+	TurnId    string `json:"turnId"` //会话标识,对应发起聊天时的 sessionId
 }
 
 type ChatResponse struct {

@@ -13,6 +13,7 @@
 package common
 
 import (
+	"strconv"
 	"time"
 )
 
@@ -58,6 +59,44 @@ func SecondsToDuration(seconds float64) time.Duration {
 		return 0
 	}
 	return time.Duration(seconds * float64(time.Second))
+}
+
+func IsDateYYYYMMDD(s string) bool {
+	if len(s) != 8 || !IsAllDigital(s) {
+		return false
+	}
+
+	year, _ := strconv.Atoi(s[0:4])
+	month, _ := strconv.Atoi(s[4:6])
+	day, _ := strconv.Atoi(s[6:8])
+
+	return IsMonthDay(year, month, day)
+}
+
+func IsDateYYMMDD(s string) bool {
+	if len(s) != 6 || !IsAllDigital(s) {
+		return false
+	}
+
+	year, _ := strconv.Atoi(s[0:2])
+	month, _ := strconv.Atoi(s[2:4])
+	day, _ := strconv.Atoi(s[4:6])
+
+	return IsMonthDay(year+1900, month, day)
+}
+
+func IsMonthDay(year, month, day int) bool {
+	if year < 1900 || year > time.Now().Year() {
+		return false
+	}
+
+	if month < 1 || month > 12 || day < 1 || day > 31 {
+		return false
+	}
+
+	// 用time归一化处理,剔除2月30日这类非法日期
+	parsed := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+	return parsed.Year() == year && int(parsed.Month()) == month && parsed.Day() == day
 }
 
 type DatetimeUtility struct {

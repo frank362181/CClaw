@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	pCommon "my.favorite/platformutility/common"
+	"my.favorite/platformutility/common/hash"
 )
 
 // ToolEnv 一次工具执行所需的环境。
@@ -24,14 +25,21 @@ type ToolEnv struct {
 	// 本轮唯一的标识,用作goroutine的作用域名称
 	// 空表示未提供,执行器会退化为"tool-turn"
 	ScopeName string
+	TurnID    string
+	SessionID string // 会话标识,仅用于审计
+
+	OperatorHash string // 操作者hash,用于审计,空表示匿名(系统触发)
 }
 
-func NewToolEnv(resolver IScriptsResolver, workRoot string, scope string, rules ToolConfigRules) ToolEnv {
+func NewToolEnv(resolver IScriptsResolver, workRoot, scope, sessionId, turnId, sender string, rules ToolConfigRules) ToolEnv {
 	return ToolEnv{
 		Resolver:        resolver,
 		WorkRoot:        workRoot,
 		ConfiguredRules: rules,
 		ScopeName:       scope,
+		SessionID:       sessionId,
+		TurnID:          turnId,
+		OperatorHash:    hash.Sha256Ex(sender),
 	}
 }
 

@@ -41,7 +41,9 @@ type PlanPayload struct {
 	TaskCount  int           `json:"taskCount"`
 	WaveCount  int           `json:"waveCount"`
 	EstTokens  int64         `json:"estTokens"`
-	EstLatency time.Duration `json:"estLatency"` // 纳秒
+	EstLatency time.Duration `json:"-"` // 纳秒,内部使用
+
+	EstLatencyMs int64 `json:"estLatencyMs"`
 
 	// 材料规模(审计/复现用):本次估算基于多少分材料、多少字节
 	MaterialFiles int   `json:"materialFiles,omitempty"`

@@ -90,19 +90,24 @@ func TrimFloat(value float64) string {
 }
 
 // SanitizeCode 目标可能包含':','/'等,将其压成全字符
-func SanitizeCode(code string) string {
+func SanitizeCode(code string, maxLength int) string {
+	code = strings.TrimSpace(code)
+	if code == BlankString {
+		return "none"
+	}
+
+	if len(code) > maxLength {
+		return "other"
+	}
+
 	var builder strings.Builder
 	for _, r := range code {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
 			builder.WriteRune(r)
 		default:
-			builder.WriteRune('_')
+			return "other"
 		}
-	}
-
-	if builder.Len() == 0 {
-		return "target"
 	}
 
 	return builder.String()
@@ -391,7 +396,7 @@ func GetStringList(v any) []string {
 
 // ValueToString 把配置树节点转换为字符串。
 // 对象/数组返回其 JSON 文本；nil 视为不存在（返回 false）;其余类型转换为字符串表示。
-func ValueToString(v interface{}) (string, bool) {
+func ValueToString(v any) (string, bool) {
 	switch value := v.(type) {
 	case nil:
 		return BlankString, false
@@ -419,6 +424,15 @@ func ValueToString(v interface{}) (string, bool) {
 		}
 		return string(content), true
 	}
+}
+
+func Value2String(v any) string {
+	value, ok := ValueToString(v)
+	if ok {
+		return value
+	}
+
+	return BlankString
 }
 
 // ToJson 把字符串值转换为 JSON 兼容类型：先识别 bool，再识别数字，否则按字符串处理。

@@ -11,21 +11,23 @@ package dataobject
 
 // TPlan 计划,包含预算估算
 type TPlan struct {
-	Id           int64  `gorm:"column:id;primaryKey" json:"Id"`
-	TurnId       string `gorm:"column:turn_id" json:"TurnId"`
-	SessionId    string `gorm:"column:session_id" json:"SessionId"`
-	SkillId      string `gorm:"column:skill_id" json:"SkillId"`
-	SpecJson     string `gorm:"column:spec_json" json:"SpecJson"`       // ReportSpec 快照
-	PlattenJson  string `gorm:"column:platter_json" json:"PlatterJson"` // 压扁后的JSON字符串
-	JsonDigest   string `gorm:"column:json_digest" json:"JsonDigest"`   // resume 一致性校验
-	Waves        int    `gorm:"column:waves" json:"Waves"`
-	TaskCount    int    `gorm:"column:task_count" json:"TaskCount"`
-	EstTokens    int64  `gorm:"column:est_tokens" json:"EstTokens"`
-	EstLatencyMs int64  `gorm:"column:est_latency_ms" json:"EstLatencyMs"`
-	LintOk       bool   `gorm:"column:lint_ok" json:"LintOk"`
-	Status       string `gorm:"column:status" json:"Status"`
-	CreatedAt    int64  `gorm:"column:created_at" json:"CreatedAt"`
-	UpdatedAt    int64  `gorm:"column:updated_at" json:"UpdatedAt"`
+	Id            int64  `gorm:"column:id;primaryKey" json:"Id"`
+	TurnId        string `gorm:"column:turn_id" json:"TurnId"`
+	SessionId     string `gorm:"column:session_id" json:"SessionId"`
+	SkillId       string `gorm:"column:skill_id" json:"SkillId"`
+	SpecJson      string `gorm:"column:spec_json" json:"SpecJson"`       // ReportSpec 快照
+	PlattenJson   string `gorm:"column:platter_json" json:"PlatterJson"` // 压扁后的JSON字符串
+	JsonDigest    string `gorm:"column:json_digest" json:"JsonDigest"`   // resume 一致性校验
+	Waves         int    `gorm:"column:waves" json:"Waves"`
+	TaskCount     int    `gorm:"column:task_count" json:"TaskCount"`
+	EstTokens     int64  `gorm:"column:est_tokens" json:"EstTokens"`
+	EstLatencyMs  int64  `gorm:"column:est_latency_ms" json:"EstLatencyMs"`
+	MaterialFiles int    `gorm:"column:material_files" json:"MaterialFiles"`
+	MaterialBytes int64  `gorm:"column:material_bytes" json:"MaterialBytes"`
+	LintOk        bool   `gorm:"column:lint_ok" json:"LintOk"`
+	Status        string `gorm:"column:status" json:"Status"`
+	CreatedAt     int64  `gorm:"column:created_at" json:"CreatedAt"`
+	UpdatedAt     int64  `gorm:"column:updated_at" json:"UpdatedAt"`
 }
 
 func (TPlan) TableName() string { return "t_plan" }
@@ -85,15 +87,18 @@ func (TArtifact) TableName() string { return "t_artifact" }
 
 // TIntentionDecision 问题意图识别的结果
 type TIntentionDecision struct {
-	Id        int64  `gorm:"column:id;primaryKey" json:"Id"`
-	TurnId    string `gorm:"column:turn_id" json:"TurnId"`
-	SkillId   string `gorm:"column:skill_id" json:"SkillId"`
-	Decision  string `gorm:"column:decision" json:"Decision"`
-	Reason    string `gorm:"column:reason" json:"Reason"`
-	Missing   string `gorm:"column:missing" json:"Missing"`
-	Rounds    int    `gorm:"column:rounds" json:"Rounds"`
-	ElapsedMs int64  `gorm:"column:elapsed_ms" json:"ElapsedMs"`
-	CreatedAt int64  `gorm:"column:created_at" json:"CreatedAt"`
+	Id           int64  `gorm:"column:id;primaryKey" json:"Id"`
+	SessionId    string `gorm:"column:session_id" json:"SessionId"`
+	TurnId       string `gorm:"column:turn_id" json:"TurnId"`
+	Attempt      int    `gorm:"column:attempt" json:"Attempt"`
+	SkillId      string `gorm:"column:skill_id" json:"SkillId"`
+	Decision     string `gorm:"column:decision" json:"Decision"`
+	Reason       string `gorm:"column:reason" json:"Reason"`
+	Missing      string `gorm:"column:missing" json:"Missing"`
+	Rounds       int    `gorm:"column:rounds" json:"Rounds"`
+	ElapsedMs    int64  `gorm:"column:elapsed_ms" json:"ElapsedMs"`
+	OperatorHash string `gorm:"column:operator_hash" json:"OperatorHash"`
+	CreatedAt    int64  `gorm:"column:created_at" json:"CreatedAt"`
 }
 
 func (TIntentionDecision) TableName() string { return "t_intention_decision" }

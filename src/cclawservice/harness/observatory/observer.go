@@ -7,11 +7,14 @@ package observatory
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"my.favorite/cclawservice/common/llmproto"
+	"my.favorite/cclawservice/harness/observatory/metrics"
 	"my.favorite/cclawservice/model/dataobject"
 	pCommon "my.favorite/platformutility/common"
+	"my.favorite/platformutility/database/core"
 )
 
 // Observatory 可观测性的统一结构体
@@ -20,19 +23,28 @@ type Observatory struct {
 
 	onLLMTiming  onLLMTimingEvent
 	onTurnTiming onTurnTimingEvent
+
+	interactiveObserver IInteractiveObserver
 }
 
 // 全局统一的可观测性实例
+// 这里的代码在系统启动时自动初始化,不需要显式调用
 var observatoryInstance = pCommon.GetSingleton(func() *Observatory {
 	observer := &Observatory{
 		onToken: onObservePrompt, // 注册token使用量的函数
 
 		onLLMTiming:  observerLlmTiming,
 		onTurnTiming: observerTurnTiming,
+
+		interactiveObserver: &NopInteractiveObserver{},
 	}
 
 	return observer
 }).Instance()
+
+func RegisterObservatory(db core.IBaseDatabase, cfg RedactConfig) {
+	observatoryInstance.interactiveObserver = getInteractiveObserver(db, cfg)
+}
 
 // =========================codes block for token usage ====================
 
@@ -48,9 +60,52 @@ func OnTokenUsage(provider dataobject.TLlm, stream bool, u *llmproto.ChatComplet
 
 // ======================== block are for calling timing =================
 
+type stageContextKey struct{}
+
+func WithStage(ctx context.Context, stage string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, stageContextKey{}, stage)
+}
+
+func StageFrom(ctx context.Context) string {
+	if ctx == nil {
+		return StageExecution
+	}
+
+	if v, ok := ctx.Value(stageContextKey{}).(string); ok && v != pCommon.BlankString {
+		return v
+	}
+
+	return StageExecution
+}
+
 // BeginTurn 把回合归因挂到 ctx(返回新 ctx,不修改入参),供底层埋点回填 TurnScope 与 StartOffsetMs
 func BeginTurn(ctx context.Context, scope string, start time.Time) context.Context {
 	return withTurn(ctx, scope, start.UnixMilli())
+}
+
+type attemptContextKey struct{}
+
+func WithAttempt(ctx context.Context, attempt int) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	return context.WithValue(ctx, attemptContextKey{}, attempt)
+}
+
+func AttemptFrom(ctx context.Context) int {
+	if ctx == nil {
+		return 0 //default
+	}
+
+	if v, ok := ctx.Value(attemptContextKey{}).(int); ok {
+		return v
+	}
+
+	return 0 // 非协商场景,default = 0
 }
 
 // OnLlmTiming 流式下登记llm 调用时间
@@ -71,9 +126,25 @@ func OnLlmTiming(ctx context.Context, llm dataobject.TLlm, stream bool, lastToke
 		timing.CachedTokens = lastTokenUsage.CachedPromptTokens()
 	}
 
+	result := "ok"
 	if err != nil {
 		timing.Err = err.Error()
+		result = "error"
 	}
+
+	metricsRepo := metrics.GetMetricsRepo()
+	metricsRepo.Counter("llm_call_total", metrics.Labels{
+		"provider": llm.ProviderId,
+		"model":    llm.GetModelName(),
+		"stream":   strconv.FormatBool(stream),
+		"result":   result,
+	}).Inc()
+	metricsRepo.Histogram("llm_ttfs_ms", metrics.Labels{
+		"provider": llm.ProviderId,
+	}).Observe(float64(timing.TtftMs))
+	metricsRepo.Histogram("llm_total_ms", metrics.Labels{
+		"provider": llm.ProviderId,
+	}).Observe(float64(timing.TotalMs))
 
 	reportLlmTiming(ctx, timing, observatoryInstance.onLLMTiming)
 }
@@ -83,9 +154,54 @@ func OnTurnTiming(ctx context.Context, turnTiming TurnTiming, turnStart time.Tim
 	turnTiming.FirstVisibleMs = firstVisibleMs
 	turnTiming.ReplyRunes = len([]rune(reply))
 
+	result := "ok"
 	if err != nil {
 		turnTiming.Err = err.Error()
+		result = "error"
 	}
+
+	metricsRepo := metrics.GetMetricsRepo()
+	metricsRepo.Counter("turn_total_ms", metrics.Labels{
+		"result": result,
+	}).Inc()
+
+	metricsRepo.Histogram("turn_total_ms", metrics.Labels{"result": result}).Observe(float64(turnTiming.TotalMs))
 
 	reportTurnTiming(ctx, turnTiming, observatoryInstance.onTurnTiming)
 }
+
+func OnNegotiate(e NegotiationEvent) {
+	observatoryInstance.interactiveObserver.onNegotiate(e)
+}
+
+func OnProbe(e ProbeEvent) {
+	observatoryInstance.interactiveObserver.onProbe(e)
+}
+
+func OnDeny(e DenyEvent) {
+	observatoryInstance.interactiveObserver.onDeny(e)
+}
+
+func OnApprove(e ApprovalEvent) {
+	observatoryInstance.interactiveObserver.onApprove(e)
+}
+
+func MaskText(input string) string {
+	return observatoryInstance.interactiveObserver.maskText(input)
+}
+
+func MaskPath(path string) string {
+	return observatoryInstance.interactiveObserver.maskPath(path)
+}
+
+func OnCounter(name string, labels map[string]any) {
+	observatoryInstance.interactiveObserver.counter(name, labels)
+}
+
+func OnHistogram(name string, labels map[string]any) {
+	observatoryInstance.interactiveObserver.histogram(name, labels)
+}
+
+func MetricsText() string { return metrics.GetMetricsRepo().Render() }
+
+func MetricsSnapshot() map[string]float64 { return metrics.GetMetricsRepo().Snapshot() }

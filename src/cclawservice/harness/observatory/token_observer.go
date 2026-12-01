@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"my.favorite/cclawservice/common/llmproto"
+	"my.favorite/cclawservice/harness/observatory/metrics"
 	"my.favorite/cclawservice/model/dataobject"
 	"my.favorite/platformutility/logging"
 )
@@ -49,6 +50,30 @@ func reportTokenUsage(provider dataobject.TLlm, stream bool, u *llmproto.ChatCom
 	if u == nil || fn == nil {
 		return
 	}
+
+	metricsRepo := metrics.GetMetricsRepo()
+	labels := metrics.Labels{
+		"provider": provider.ProviderId,
+		"model":    provider.GetModelName(),
+		"kind":     "prompt",
+	}
+	metricsRepo.Counter("llm_tokens_total", labels).Add(int64(u.PromptTokens))
+	labels = metrics.Labels{
+		"provider": provider.ProviderId,
+		"model":    provider.GetModelName(),
+		"kind":     "cached",
+	}
+	metricsRepo.Counter("llm_tokens_total", labels).Add(int64(u.CachedPromptTokens()))
+	labels = metrics.Labels{
+		"provider": provider.ProviderId,
+		"model":    provider.GetModelName(),
+		"kind":     "completion",
+	}
+	metricsRepo.Counter("llm_tokens_total", labels).Add(int64(u.CompletionTokens))
+
+	cost := float64(u.PromptTokens)/1e6*float64(provider.InputCost) +
+		float64(u.CompletionTokens)/1e6*float64(provider.OutputCost)
+	metricsRepo.Counter("llm_cost_total", labels).AddFloat(cost)
 
 	// 调用观察者函数
 	fn(TokenUsageEvent{

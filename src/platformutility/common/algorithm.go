@@ -1,5 +1,10 @@
 package common
 
+import (
+	"sort"
+	"strings"
+)
+
 // Unique 确保数组中每个元素仅出现一次,并以原来数组的数据类型
 func Unique[T comparable](s []T) []T {
 	seen := make(map[T]struct{}, len(s))
@@ -67,4 +72,18 @@ func Contains[T comparable](a []T, b T) bool {
 
 	_, ok := set[b]
 	return ok
+}
+
+func SortSlice[V any](m map[string]V) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		if strings.Contains(name, "\x00") {
+			continue
+		}
+
+		names = append(names, name)
+	}
+
+	sort.Strings(names)
+	return names
 }

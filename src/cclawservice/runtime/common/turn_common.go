@@ -163,7 +163,8 @@ func (t *TurnState) Scoped() string {
 }
 
 func (t *TurnState) NewToolEnv(rules toolexecutor.ToolConfigRules) toolexecutor.ToolEnv {
-	return toolexecutor.NewToolEnv(t.Scripts, t.WorkRoot, t.Scoped(), rules)
+	env := toolexecutor.NewToolEnv(t.Scripts, t.WorkRoot, t.Scoped(), t.Cmd.SessionId, t.Cmd.TurnID, t.Cmd.Sender, rules)
+	return env
 }
 
 func (t *TurnState) Outcomes() []toolexecutor.ToolOutcome {

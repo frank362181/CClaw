@@ -12,13 +12,17 @@ package plan_mode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	bizCommon "my.favorite/cclawservice/biz/common"
 	cCommon "my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/common/llmproto"
+	"my.favorite/cclawservice/harness/observatory"
+	"my.favorite/cclawservice/harness/toolexecutor"
 	pCommon "my.favorite/platformutility/common"
+	"my.favorite/platformutility/common/hash"
 	"my.favorite/platformutility/logging"
 )
 
@@ -74,12 +78,45 @@ func ExecProbe(ctx context.Context, req NegotiationRequest, call llmproto.ToolCa
 	}
 
 	start := pCommon.GetDatetimeUtilityInstance().GetNow()
-	body, err := req.SystemToolInvoker.InvokeRaw(ctx, toolName, call.Function.Arguments)
+	ctx = observatory.WithStage(ctx, observatory.StageNegotiation)
+	body, err := req.SystemToolInvoker.InvokeRaw(ctx, req.SessionID, toolName, call.Function.Arguments)
+	elapsed := pCommon.MilliDiff(start)
+
+	outcome := observatory.ProbeOutcomeOK
+	rule := pCommon.BlankString
+	outHead := body
 	if err != nil {
-		return `{"error":` + pCommon.ReplaceStringWithReplacer(err.Error(), `\`, `\\`, `"`, `\"`, "\n", `\n`) + `}`
+		//return `{"error":` + pCommon.ReplaceStringWithReplacer(err.Error(), `\`, `\\`, `"`, `\"`, "\n", `\n`) + `}`
+		outcome = observatory.ProbeOutcomeError
+		outHead = err.Error()
+
+		if deniedErr, ok := errors.AsType[*toolexecutor.DeniedError](err); ok {
+			rule = deniedErr.Rule // 例:read-outside-root,与可t_audit_deny对齐
+		}
+	} else if strings.Contains(body, `"error"`) {
+		outcome = observatory.ProbeOutcomeError
+		rule = "tool_error_payload"
 	}
 
-	logging.LogInfoF("plan probe: turn=%s tool=%s args=%s elapsed=%dms ok=%v out=%s",
+	observatory.OnProbe(observatory.ProbeEvent{
+		SessionID:  req.SessionID,
+		TurnID:     req.TurnID,
+		Attempt:    req.Attempt,
+		Round:      req.Round,
+		MaxRounds:  req.MaxRounds,
+		Seq:        req.Seq,
+		Tool:       toolName,
+		ArgsDigest: hash.Sha256Ex(call.Function.Arguments),
+		ArgsBytes:  len(call.Function.Arguments),
+		Outcome:    outcome,
+		ElapsedMs:  elapsed,
+		OutBytes:   len(body),
+		OutDigest:  hash.Sha256Ex(body),
+		OutHead:    outHead,
+		Rule:       rule,
+	})
+
+	logging.LogInfoF("plan probe: turn=%s tool=%s args=%s elapsed=%d ms ok=%v out=%s",
 		req.TurnID, toolName,
 		pCommon.TruncateRunes(call.Function.Arguments, 200, cCommon.TruncatedMarker),
 		pCommon.MilliDiff(start), err == nil,
@@ -87,42 +124,6 @@ func ExecProbe(ctx context.Context, req NegotiationRequest, call llmproto.ToolCa
 
 	return body
 }
-
-//// =============================== schema ===============================
-//
-//func getProbeToolSchema() []llmproto.Tool {
-//	return []llmproto.Tool{
-//		{
-//			Type: "function",
-//			Function: llmproto.ToolFunction{
-//				Name:        IntentionToolFsList,
-//				Description: "列出目录下的文件名、大小与扩展名统计。只读，不返回文件内容。用于确认材料目录是否正确、里面有哪些材料。",
-//				Parameters: map[string]any{
-//					"type": "object",
-//					"properties": map[string]any{
-//						"path":      map[string]any{"type": "string", "description": "要列出的绝对路径（目录）"},
-//						"recursive": map[string]any{"type": "boolean", "description": "是否递归一层子目录，默认 false"},
-//					},
-//					"required": []string{"path"},
-//				},
-//			},
-//		},
-//		{
-//			Type: "function",
-//			Function: llmproto.ToolFunction{
-//				Name:        IntentionToolFsStat,
-//				Description: "",
-//				Parameters: map[string]any{
-//					"type": "object",
-//					"properties": map[string]any{
-//						"path": map[string]any{"type": "string", "description": "绝对路径"},
-//					},
-//					"required": []string{"path"},
-//				},
-//			},
-//		},
-//	}
-//}
 
 func getIntentionStartToolSchema(skillId string, spec bizCommon.INegotiationSpec) llmproto.Tool {
 	properties := map[string]any{

@@ -9,9 +9,11 @@ package dataobject
 
 type TNegotiationProbe struct {
 	Id         int64  `gorm:"column:id;primaryKey" json:"Id"`
+	SessionId  string `gorm:"column:session_id" json:"SessionId"`
 	TurnId     string `gorm:"column:turn_id" json:"TurnId"`
 	Attempt    int    `gorm:"column:attempt" json:"Attempt"`
 	Round      int    `gorm:"column:round" json:"Round"`
+	MaxRounds  int    `gorm:"column:max_rounds" json:"MaxRounds"`
 	Seq        int    `gorm:"column:seq" json:"Seq"`
 	Tool       string `gorm:"column:tool" json:"Tool"`
 	ArgsDigest string `gorm:"column:args_digest" json:"ArgsDigest"`
@@ -29,6 +31,7 @@ func (TNegotiationProbe) TableName() string { return "t_negotiation_probe" }
 
 type TApproval struct {
 	Id           int64  `gorm:"column:id;primaryKey" json:"Id"`
+	SessionId    string `gorm:"column:session_id" json:"SessionId"`
 	TurnId       string `gorm:"column:turn_id" json:"TurnId"`
 	Kind         string `gorm:"column:kind" json:"Kind"`
 	RequestedAt  int64  `gorm:"column:requested_at" json:"RequestedAt"`
@@ -46,17 +49,19 @@ type TApproval struct {
 func (TApproval) TableName() string { return "t_approval" }
 
 type TAuditDeny struct {
-	Id         int64  `gorm:"column:id;primaryKey" json:"Id"`
-	TurnId     string `gorm:"column:turn_id" json:"TurnId"`
-	SessionId  string `gorm:"column:session_id" json:"SessionId"`
-	Stage      string `gorm:"column:stage" json:"Stage"`
-	Tool       string `gorm:"column:tool" json:"Tool"`
-	Rule       string `gorm:"column:rule" json:"Rule"`
-	PathDigest string `gorm:"column:path_digest" json:"PathDigest"`
-	PathMasked string `gorm:"column:path_masked" json:"PathMasked"`
-	Reason     string `gorm:"column:reason" json:"Reason"`
-	Sensitive  bool   `gorm:"column:sensitive" json:"Sensitive"`
-	CreatedAt  int64  `gorm:"column:created_at" json:"CreatedAt"`
+	Id           int64  `gorm:"column:id;primaryKey" json:"Id"`
+	TurnId       string `gorm:"column:turn_id" json:"TurnId"`
+	SessionId    string `gorm:"column:session_id" json:"SessionId"`
+	Attempt      int    `gorm:"column:attempt" json:"Attempt"` // 0 表示非协商值
+	OperatorHash string `gorm:"column:operator_hash" json:"OperatorHash"`
+	Stage        string `gorm:"column:stage" json:"Stage"`
+	Tool         string `gorm:"column:tool" json:"Tool"`
+	Rule         string `gorm:"column:rule" json:"Rule"`
+	PathDigest   string `gorm:"column:path_digest" json:"PathDigest"`
+	PathMasked   string `gorm:"column:path_masked" json:"PathMasked"`
+	Reason       string `gorm:"column:reason" json:"Reason"`
+	Sensitive    bool   `gorm:"column:sensitive" json:"Sensitive"`
+	CreatedAt    int64  `gorm:"column:created_at" json:"CreatedAt"`
 }
 
 func (TAuditDeny) TableName() string { return "t_audit_deny" }

@@ -35,3 +35,8 @@ const (
 	ApprovalDecisionInterrupted ApprovalDecision = "interrupted"
 	ApprovalDecisionNoWaiter    ApprovalDecision = "no_waiter" // 超时后用户才点按钮
 )
+
+const (
+	StageNegotiation = "negotiation"
+	StageExecution   = "execution"
+)

@@ -64,7 +64,8 @@ func (db *ObservabilityAccessor) SaveApproval(approval *dataobject.TApproval) er
 	return db.gormDb.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "turn_id"}, {Name: "kind"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"decided_at", "decision", "wait_ms", "operator_hash", "reason",
+			"requested_at", "decided_at", "decision", "waited_ms", "operator_hash",
+			"task_count", "wave_count", "warning_count", "reason",
 		}),
 	}).Create(approval).Error
 }

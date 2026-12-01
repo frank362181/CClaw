@@ -223,10 +223,8 @@ func (router *BaseRouter) setupController_(httpMethod int16, relativeUrl string,
 	switch httpMethod {
 	case HttpMethodGet:
 		router.GinEngine.GET(relativeUrl, handler)
-		//break
 	case HttpMethodPost:
 		router.GinEngine.POST(relativeUrl, handler)
-		//break
 	default:
 		break
 	}

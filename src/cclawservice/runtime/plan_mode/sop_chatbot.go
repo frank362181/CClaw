@@ -289,7 +289,7 @@ func (e *PlanChatBotRunner) runToolTask(ctx context.Context, req PlanRequest, pl
 		return
 	}
 
-	raw, err := req.Tool.Invoke(ctx, planTask.Action, args)
+		raw, err := req.Tool.Invoke(ctx, req.SessionID, planTask.Action, args)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			// ctx已取消时工具根本没启动,如果直接跳过记录到表中会造成统计失真

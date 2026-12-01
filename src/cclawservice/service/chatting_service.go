@@ -15,6 +15,7 @@ import (
 	myException "my.favorite/cclawservice/exception"
 	hCommon "my.favorite/cclawservice/harness/common"
 	"my.favorite/cclawservice/harness/ctxmgr"
+	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/cclawservice/harness/security"
 	"my.favorite/cclawservice/harness/toolexecutor"
 	"my.favorite/cclawservice/model/dataaccessor"
@@ -25,6 +26,7 @@ import (
 	"my.favorite/cclawservice/runtime/plan_mode"
 	core2 "my.favorite/cclawservice/service/core"
 	pCommon "my.favorite/platformutility/common"
+	"my.favorite/platformutility/common/hash"
 	"my.favorite/platformutility/concurrency"
 	"my.favorite/platformutility/database/core"
 	pException "my.favorite/platformutility/exception"
@@ -98,8 +100,8 @@ func GetChattingService(db core.IBaseDatabase, chattingConfig config.ChatConfig,
 	orchestratorAccessor, _ := dataaccessor.GetOrchestratorAccessor(db)
 	if orchestratorAccessor != nil {
 		if schemaErr := orchestratorAccessor.CheckSchema(); schemaErr != nil {
-			logging.LogErrorF("chatting service: orchestration tables NOT ready, "+
-				"plan persistence/audit will fail; run data: %s", schemaErr.Error())
+			logging.LogErrorF("chatting service: orchestration tables NOT ready,...%s", schemaErr.Error())
+			observatory.OnCounter("schema_check_failed_total", map[string]any{"stage": "startup"})
 		}
 	}
 
@@ -229,24 +231,43 @@ func (s *ChattingService) Stream(ctx context.Context, cmd chatCommon.Command, si
 	return s.chat(ctx, cmd, sink)
 }
 
+// Approve 区分超时后才点按钮的场景
 func (s *ChattingService) Approve(sender, turnId string, kind security.InteractiveApprovalType, approved bool) error {
 	sender = strings.TrimSpace(sender)
-	turnId = strings.TrimSpace(turnId)
+	turnId = common.NormalizeCompactId(turnId)
 
 	if len(sender) == 0 || len(turnId) == 0 {
 		return pException.ParameterEmptyErrorEx("chattingService.Approve: empty chatId")
 	}
 
 	reply := security.ApprovalResponse{Approval: approved}
+	now := pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
 	if !security.GetApprovalRegistry().Decide(sender, turnId, kind, reply) {
+		observatory.OnApprove(observatory.ApprovalEvent{
+			SessionId:    pCommon.BlankString, // 此时可留空
+			TurnID:       turnId,
+			Kind:         string(kind),
+			RequestedAt:  now,
+			DecidedAt:    now,
+			Decision:     observatory.ApprovalDecisionNoWaiter,
+			WaitedMs:     0,
+			OperatorHash: hash.Sha256Ex(sender),
+			Reason:       "approve after timeout",
+		})
 		return myException.ChatNotActiveKind.Newf("chattingService.Approve: no pending approval:%s(%s)", turnId, kind)
 	}
 
 	return nil
 }
 
-func (s *ChattingService) Interrupt(sender, turnId string) error {
+// Interrupt 等待中的审批被中断
+func (s *ChattingService) Interrupt(sender, sessionId, turnId string) error {
 	// 中断之后取消在等待的审批
+	sessionId = strings.TrimSpace(sessionId)
+	sender = strings.TrimSpace(sender)
+	turnId = common.NormalizeCompactId(turnId)
+
+	// 通知等待,落库由awaitApproval统一完成
 	security.GetApprovalRegistry().Cancel(sender, turnId)
 
 	if !s.turnRegistrator.Cancel(sender, turnId) {
@@ -358,6 +379,7 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 		SessionID: turn.Cmd.SessionId,
 		TurnID:    turn.Cmd.TurnID,
 		Message:   turn.Cmd.Message,
+		Sender:    turn.Cmd.Sender,
 		Provider:  turn.Provider.Llm,
 		WorkRoot:  turn.WorkRoot,
 		SkillID:   activeSkillId,
@@ -461,7 +483,21 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 
 	// 2.这里可以插入审批闸门
 	if s.chattingConfig.Negotiation.RequireApproval {
-		if !s.awaitApproval(streamCtx, turn, plan, arg, sink) && sink.IsStreamed() {
+		approved := s.awaitApproval(streamCtx, turn, plan, arg, sink)
+
+		status := plan_mode.StatusCanceled
+		if approved {
+			status = plan_mode.PlanStatusApproved
+		}
+
+		persistCtx, cancelPersist := context.WithTimeout(context.Background(), time.Second*3)
+		defer cancelPersist()
+		if err := s.planModeEngine.MarkPlanStatus(persistCtx, turn.Cmd.TurnID, turn.Cmd.SessionId, status); err != nil {
+			logging.LogWarnF("plan mode: mark %s failed,turn=%s,error=%s", status, turn.Cmd.TurnID, err.Error())
+		}
+		cancelPersist()
+
+		if !approved && sink.IsStreamed() {
 			answer := "已取消执行。如需执行,请重新发起请求。"
 			sink.OnDelta(answer)
 			*firstVisibleMs = time.Since(start).Milliseconds()
@@ -565,30 +601,48 @@ func (s *ChattingService) awaitApproval(ctx context.Context, turn *chatCommon.Tu
 	defer approvalTimer.Stop()
 
 	// 4. 等待前端页面确认/取消
+	start := pCommon.GetDatetimeUtilityInstance().GetNow()
+	requestAtS := start.Unix()       // second
+	requestAtMs := start.UnixMilli() // milli-second
+	reportApprovalFn := func(dec observatory.ApprovalDecision, reason string) {
+		now := pCommon.GetDatetimeUtilityInstance().GetNow()
+		observatory.OnApprove(observatory.ApprovalEvent{
+			SessionId:    turn.Cmd.SessionId,
+			TurnID:       turn.Cmd.TurnID,
+			Kind:         string(security.InteractiveApprovalPlan),
+			RequestedAt:  requestAtS,
+			DecidedAt:    now.Unix(),
+			Decision:     dec,
+			WaitedMs:     now.UnixMilli() - requestAtMs,
+			OperatorHash: hash.Sha256Ex(turn.Cmd.Sender),
+			TaskCount:    plan.TaskCount,
+			WaveCount:    plan.WaveCount,
+			WarningCount: len(plan.Warnings),
+			Reason:       reason,
+		})
+	}
 	approved := false
 	select {
 	case reply := <-decision:
-		approved = reply.Approval
-		if !approved {
+		switch {
+		case reply.Interrupted:
+			approved = false
+			reportApprovalFn(observatory.ApprovalDecisionInterrupted, "interrupted by user")
+			sink.OnNotice(common.ChatNoticeIncomplete, "已取消执行")
+		case reply.Approval:
+			approved = true // 关键
+			reportApprovalFn(observatory.ApprovalDecisionApproved, pCommon.BlankString)
+		default:
+			approved = false
+			reportApprovalFn(observatory.ApprovalDecisionRejected, "user rejected")
 			sink.OnNotice(common.ChatNoticeIncomplete, "已取消执行")
 		}
 	case <-approvalTimer.C:
-		approved = false
+		reportApprovalFn(observatory.ApprovalDecisionTimeout, "approval timeout")
 		sink.OnNotice(common.ChatNoticeIncomplete, "确认超时,已取消执行")
 	case <-ctx.Done():
 		// 用户点了"停止"或客户端断开
-		approved = false
-	}
-
-	// [单点收敛] 拒绝/超时/中断都必须把计划状态收敛为 canceled
-	if !approved {
-		// 此时ctx已经取消了,ctx写库会静默失败,因此重新用一个context
-		persistCtx, cancelPersist := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancelPersist()
-		err := s.planModeEngine.MarkPlanStatus(persistCtx, turn.Cmd.TurnID, turn.Cmd.SessionId, plan_mode.StatusCanceled)
-		if err != nil {
-			logging.LogWarnF("plan mode:mark canceled failed,turn=%s,error=%s", turn.Cmd.TurnID, err.Error())
-		}
+		reportApprovalFn(observatory.ApprovalDecisionClientGone, ctx.Err().Error())
 	}
 
 	return approved

@@ -25,19 +25,30 @@ var orchestratorUpsertKey = []struct {
 	{"t_plan_task", []string{"turn_id", "task_id"}},
 	{"t_plan_gap", []string{"turn_id", "round", "task_id", "code"}},
 	{"t_artifact", []string{"turn_id", "name", "rev"}},
+	{"t_approval", []string{"turn_id", "kind"}},
+	{"t_intention_decision", []string{"turn_id", "attempt"}},
 }
 
 var orchestratorSchema = map[string][]string{
 	"t_plan": {"turn_id", "session_id", "skill_id", "spec_json", "platter_json", "json_digest",
-		"waves", "task_count", "est_tokens", "est_latency_ms", "lint_ok", "created_at", "updated_at"},
+		"waves", "task_count", "est_tokens", "est_latency_ms", "material_files", "material_bytes", "lint_ok", "created_at", "updated_at"},
 	"t_plan_task": {"turn_id", "task_id", "kind", "action", "section", "status", "tries",
 		"started_at", "ended_at", "input_digest", "output_name", "gate_pass", "err", "updated_at"},
 	"t_plan_gap": {"turn_id", "round", "code", "task_id", "section", "severity", "detail",
 		"fixed", "created_at"},
 	"t_artifact": {"turn_id", "name", "rev", "kind", "ref", "digest", "size",
 		"fields_json", "created_at"},
-	"t_intention_decision": {"turn_id", "skill_id", "decision", "reason", "missing",
-		"rounds", "elapsed_ms", "created_at"},
+	"t_approval": {"session_id", "turn_id", "kind", "requested_at", "decided_at",
+		"decision", "waited_ms", "operator_hash", "task_count", "wave_count",
+		"warning_count", "reason", "created_at"},
+
+	"t_audit_deny": {"turn_id", "session_id", "operator_hash", "attempt", "stage",
+		"tool", "rule", "path_digest", "path_masked", "reason", "sensitive", "created_at"},
+	"t_intention_decision": {"turn_id", "attempt", "session_id", "operator_hash",
+		"skill_id", "decision", "reason", "missing", "rounds", "elapsed_ms", "created_at"},
+	"t_negotiation_probe": {"turn_id", "session_id", "attempt", "max_rounds", "round",
+		"seq", "tool", "args_digest", "args_bytes", "outcome", "elapsed_ms", "out_bytes",
+		"out_digest", "out_head", "rule", "created_at"},
 }
 
 func (db *OrchestratorAccessor) CheckSchema() error {

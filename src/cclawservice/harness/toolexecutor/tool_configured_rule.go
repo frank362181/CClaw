@@ -14,26 +14,14 @@ import (
 	pCommon "my.favorite/platformutility/common"
 )
 
-// ToolConfigRules 工具执行的声明式的安全策略
-type ToolConfigRules struct {
-	PolicyEnabled            bool     // false:表示无安全策略,全部放行
-	AllowShell               bool     // false:决绝bash类无路径信息的命令执行工具
-	SandboxEnabled           bool     //是否开启沙箱环境
-	SandboxNetwork           bool     // 沙箱内是否允许访问网络,default=true
-	AutoAllowBashIfSandboxed bool     // 如果开启了sandbox,只读工具是否自动放行
-	ReadRoots                []string // 读类工具允许读取的根(空 = 不限制,沿用read.py现有的定义)
-	WriteRoots               []string // 写类工具允许的落地的根(空 = ToolEnv.WorkRoot)
-	DenyRoots                []string // 绝对禁止的路径前缀 / 文件名 / 后缀(任意工具都生效)
-}
-
-// ToolConfiguredRuleZero 空规则,0 值
-var ToolConfiguredRuleZero = ToolConfigRules{}
-
 type Permission struct {
 	Allow  bool
 	Args   string //策略规范化后的参数,空串表示未改写
 	Rule   string
 	Reason string
+
+	TargetPath string // 触发拒绝时被审计的绝对路径(允许时为空)
+	Sensitive  bool   // 命中denyRoots里的绝对路径
 
 	Cause error // 直接透传原始错误,非nil时优先返回,避免参数和规则的错配
 }
@@ -53,16 +41,45 @@ func (p Permission) Arguments(fallbackArgs string) string {
 
 // 将拒绝结果转换成error,便于回填给模型
 func (p Permission) Error(toolName string) error {
-	if p.Cause != nil {
-		return p.Cause
-	}
-
-	if p.Reason == pCommon.BlankString {
-		return exception.ToolExecutionConfigKind.Newf("tool %s denied by configured rules(rule=%s)", toolName, p.Rule)
-	}
-
-	return exception.ToolExecutionConfigKind.Newf("tool %s denied by configured rules(rule=%s),reason=%s", toolName, p.Rule, p.Reason)
+	return &DeniedError{Tool: toolName, Rule: p.Rule, Reason: p.Reason, Cause: p.Cause}
 }
+
+type DeniedError struct {
+	Tool   string
+	Rule   string
+	Reason string
+	Cause  error
+}
+
+func (e *DeniedError) Error() string {
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+
+	if e.Reason == pCommon.BlankString {
+		return fmt.Sprintf("tool %s denied by configured rules(rule=%s)", e.Tool, e.Rule)
+	}
+
+	return fmt.Sprintf("tool %s denied by configured rules(rule=%s),reason=%s", e.Tool, e.Rule, e.Reason)
+}
+
+func (e *DeniedError) Unwrap() error    { return e.Cause }
+func (e *DeniedError) RuleName() string { return e.Rule }
+
+// ToolConfigRules 工具执行的声明式的安全策略
+type ToolConfigRules struct {
+	PolicyEnabled            bool     // false:表示无安全策略,全部放行
+	AllowShell               bool     // false:决绝bash类无路径信息的命令执行工具
+	SandboxEnabled           bool     //是否开启沙箱环境
+	SandboxNetwork           bool     // 沙箱内是否允许访问网络,default=true
+	AutoAllowBashIfSandboxed bool     // 如果开启了sandbox,只读工具是否自动放行
+	ReadRoots                []string // 读类工具允许读取的根(空 = 不限制,沿用read.py现有的定义)
+	WriteRoots               []string // 写类工具允许的落地的根(空 = ToolEnv.WorkRoot)
+	DenyRoots                []string // 绝对禁止的路径前缀 / 文件名 / 后缀(任意工具都生效)
+}
+
+// ToolConfiguredRuleZero 空规则,0 值
+var ToolConfiguredRuleZero = ToolConfigRules{}
 
 // CheckReadPath 单路径只读准入:解析相对路径 -> deny 规则 -> ReadRoots 白名单
 // 返回解析后的结对路径;
@@ -131,21 +148,28 @@ func (c ToolConfigRules) admitPath(env ToolEnv, spec ToolSpec, input map[string]
 	for _, rawPath := range rawPaths {
 		realPath, err := pCommon.ResolvePath(rawPath, env.WorkRoot)
 		if err != nil {
-			return denyRule("invalid-path", "%s", err.Error())
+			permission := denyRule("invalid-path", "%s", err.Error())
+			permission.TargetPath = rawPath
+			return permission
 		}
 		resolved = append(resolved, realPath)
 	}
 
 	// deny-path -- 最高优先级,任何工具、模式都不例外
 	if hit, pattern := matchDenyRoot(resolved, c.DenyRoots); hit {
-		return denyRule("deny-path", "路径命中规则:%s", pattern)
+		permission := denyRule("deny-path", "路径命中规则:%s", pattern)
+		permission.TargetPath = resolved[0] // 本轮首个被检查的路径
+		permission.Sensitive = true
+		return permission
 	}
 
 	// 分级包含性
 	if spec.ReadOnly {
 		// 读类
 		if len(c.ReadRoots) > 0 && !allToolWithinRoots(resolved, c.ReadRoots) {
-			return denyRule("read-outside-root", "读取路径不在允许的根内")
+			permission := denyRule("read-outside-root", "读取路径不在允许的根内")
+			permission.TargetPath = resolved[0]
+			return permission
 		}
 
 		return allowAll
@@ -154,11 +178,15 @@ func (c ToolConfigRules) admitPath(env ToolEnv, spec ToolSpec, input map[string]
 	// 写类,WorkRoots为空时退化为WorkRoot
 	roots := c.writeRoots(env.WorkRoot)
 	if len(roots) == 0 {
-		return denyRule("no-write-root", "写入根路径为配置,且Agent工作区未初始化")
+		permission := denyRule("no-write-root", "写入根路径为配置,且Agent工作区未初始化")
+		permission.TargetPath = resolved[0]
+		return permission
 	}
 
 	if !allToolWithinRoots(resolved, roots) {
-		return denyRule("write-oudside-root", "写入路径 %s 不在允许的根内(允许:%s)", strings.Join(resolved, ","), strings.Join(roots, ","))
+		permission := denyRule("write-oudside-root", "写入路径 %s 不在允许的根内(允许:%s)", strings.Join(resolved, ","), strings.Join(roots, ","))
+		permission.TargetPath = resolved[0]
+		return permission
 	}
 
 	return allowAll

@@ -100,12 +100,22 @@ func ToPlanTargets(targets []NegotiationTarget) []PlanTarget {
 
 	out := make([]PlanTarget, 0, len(targets))
 	for _, t := range targets {
+		reason := t.Reason
+		switch {
+		case t.Found && t.Primary:
+			reason = "找到材料目录,待执行"
+		case t.Found && !t.Primary:
+			reason = "找到材料目录,非主目录,跳过,待下一轮执行"
+		case !t.Found:
+			reason = "未找到材料"
+		}
+
 		out = append(out, PlanTarget{
 			Name:       t.Name,
 			ProjectDir: t.ProjectDir,
 			Found:      t.Found,
 			Primary:    t.Primary,
-			Reason:     t.Reason,
+			Reason:     reason,
 		})
 	}
 
@@ -561,6 +571,7 @@ func estimatePlanPayload(planTasks []PlanTask, waves int, planArgs PlanArguments
 	workPayload.EstTokens = tokens
 	workPayload.EstLatency = time.Duration(waves)*planArgs.RoundP95 +
 		cost.EstimateMaterialLatency(planArgs.ScaleSnapshot, planArgs.ScaleSnapshot.MaterialIngestTimeoutPerFile)
+	workPayload.EstLatencyMs = workPayload.EstLatency.Milliseconds()
 
 	return workPayload
 }

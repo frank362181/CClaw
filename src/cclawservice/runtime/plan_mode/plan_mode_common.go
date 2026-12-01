@@ -5,6 +5,7 @@
 package plan_mode
 
 import (
+	"context"
 	"time"
 
 	bizCommon "my.favorite/cclawservice/biz/common"
@@ -15,11 +16,85 @@ import (
 	"my.favorite/cclawservice/model/dataobject"
 )
 
+// NegotiationRequest 协商请求
+type NegotiationRequest struct {
+	TurnID    string
+	SessionID string
+	Provider  dataobject.TLlm // LLM Provider
+	Question  string
+	SkillId   string
+	SkillName string
+	SkillDesc string
+
+	SOPSteps []string // 计划骨架摘要(每行一个步骤),只用于让模型理解"这套流程要做什么"
+
+	Attempt int // negotiation的重试序号(从1开始)
+	Round   int
+	Seq     int
+
+	WorkRoot string
+	Rules    toolexecutor.ToolConfigRules
+
+	// 业务侧实现:参数 schema / 解析 / 判定说明
+	NegSpec bizCommon.INegotiationSpec
+
+	// 协商阶段能够使用的工具,包含SKILL.md中定义的工具,以及t_tool
+	SystemTools []llmproto.Tool
+
+	// 调用系统工具时需要注入到system prompt时的额外参数
+	SystemToolExtraFacts map[string]string
+
+	Feedback  string // 上一次校验失败的说明(重试时回灌给模型)
+	MaxRounds int
+	Timeout   time.Duration
+
+	// 系统工具执行的入口
+	SystemToolInvoker ISopToolInvoker
+}
+
+// NegotiationResult 一次协商的结果
+type NegotiationResult struct {
+	Decision NegotiationDecision
+	Reason   string
+	Missing  []string
+
+	Targets  []NegotiationTarget
+	Warnings []string
+
+	// 业务参数,有INegotiationSpec.DecodeParams产出
+	Arg any
+
+	Rounds    int
+	ToolCalls int
+	ElapsedMs int64
+}
+
+// Planned 是否应当进入plan mode模式
+func (n NegotiationResult) Planned() bool {
+	return n.Decision == DecisionProceed
+}
+
+// INegotiator 协商接口
+type INegotiator interface {
+	Negotiate(ctx context.Context, request NegotiationRequest) (NegotiationResult, error)
+}
+
+type NopNegotiator struct {
+}
+
+func (NopNegotiator) Negotiate(ctx context.Context, request NegotiationRequest) (NegotiationResult, error) {
+	return NegotiationResult{
+		Decision: DecisionNotApplicable,
+		Reason:   "negotiator disabled",
+	}, nil
+}
+
 // NegotiationInput 协商的3，4道闸门的输入参数(协商 + spec校验 + 计划展开)
 type NegotiationInput struct {
 	SessionID string
 	TurnID    string
 	Message   string
+	Sender    string          // 谁发送的
 	Provider  dataobject.TLlm // LLM provider
 	WorkRoot  string
 
