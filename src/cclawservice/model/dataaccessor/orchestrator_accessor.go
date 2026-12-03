@@ -24,9 +24,10 @@ type IOrchestratorAccessor interface {
 	CheckSchema() error
 
 	SavePlan(plan *dataobject.TPlan) error
-	UpdatePlanStatus(sessionId, turnId, status string) error
-	GetPlan(turnId string) (*dataobject.TPlan, error)
-	RemovePlan(turnId string) error
+	UpdatePlanStatus(negID, status string) error
+	GetPlan(NegID string) (*dataobject.TPlan, error)
+	GetPlanByTurn(turnID string) (*dataobject.TPlan, error)
+	RemovePlan(negID string) error
 
 	UpsertTask(plan *dataobject.TPlanTask) error
 	ListTasks(sessionId, turnId string) ([]*dataobject.TPlanTask, error)
@@ -77,12 +78,12 @@ func (db *OrchestratorAccessor) SavePlan(plan *dataobject.TPlan) error {
 	}
 
 	result := db.gormDb.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "turn_id"}},
+		Columns: []clause.Column{{Name: "neg_id"}, {Name: "session_id"}, {Name: "turn_id"}},
 		Where: clause.Where{Exprs: []clause.Expression{
-			clause.Eq{Column: clause.Column{Name: "session_id"}, Value: plan.SessionId},
+			clause.Eq{Column: clause.Column{Name: "neg_id"}, Value: plan.NegID},
 		}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"skill_id", "spec_json", "platter_json", "json_digest", "waves",
+			"neg_id", "session_id", "turn_id", "skill_id", "spec_json", "platter_json", "json_digest", "waves",
 			"task_count", "est_tokens", "est_latency_ms", "material_files", "material_bytes", "lint_ok", "updated_at",
 		}),
 	}).Create(plan)
@@ -97,13 +98,13 @@ func (db *OrchestratorAccessor) SavePlan(plan *dataobject.TPlan) error {
 	return nil
 }
 
-func (db *OrchestratorAccessor) UpdatePlanStatus(sessionId, turnId string, status string) error {
-	if strings.TrimSpace(turnId) == pCommon.BlankString {
+func (db *OrchestratorAccessor) UpdatePlanStatus(negID, status string) error {
+	if strings.TrimSpace(negID) == pCommon.BlankString {
 		return exception.ParameterEmptyErrorEx("OrchestratorAccessor:empty turnId")
 	}
 
 	err := db.gormDb.Model(&dataobject.TPlan{}).
-		Where("session_id = ? AND turn_id = ?", sessionId, turnId).
+		Where("neg_id = ? ", negID).
 		Updates(map[string]any{
 			"status":     status,
 			"updated_at": pCommon.GetDatetimeUtilityInstance().GetNow().Unix(),
@@ -115,10 +116,10 @@ func (db *OrchestratorAccessor) UpdatePlanStatus(sessionId, turnId string, statu
 	return nil
 }
 
-func (db *OrchestratorAccessor) GetPlan(turnId string) (*dataobject.TPlan, error) {
+func (db *OrchestratorAccessor) GetPlan(negID string) (*dataobject.TPlan, error) {
 	var row dataobject.TPlan
 
-	err := db.gormDb.Where("turn_id = ?", turnId).First(&row).Error
+	err := db.gormDb.Where("neg_id = ?", negID).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -129,23 +130,40 @@ func (db *OrchestratorAccessor) GetPlan(turnId string) (*dataobject.TPlan, error
 	return &row, nil
 }
 
+// GetPlanByTurn 按轮次读取计划快照
+// Load/resume 入口拿到的是 turnId,t_plan 上 turn_id 是唯一键;
+// 用 GetPlan 会拿 turnId 去比 neg_id,永远查不到。
+func (db *OrchestratorAccessor) GetPlanByTurn(turnID string) (*dataobject.TPlan, error) {
+	var row dataobject.TPlan
+
+	err := db.gormDb.Where("turn_id = ?", turnID).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, exception2.DatabaseExecErrEx2("OrchestratorAccessor:GetPlanByTurn error:%s", err.Error())
+	}
+	return &row, nil
+}
+
 // RemovePlan 删除一轮计划及其从属数据
 // 用于SOP变更导致旧计划失效的重置场景
-func (db *OrchestratorAccessor) RemovePlan(turnId string) error {
+func (db *OrchestratorAccessor) RemovePlan(negID string) error {
 	err := db.gormDb.Transaction(func(d *gorm.DB) error {
-		if e := d.Where("turn_id = ?", turnId).Delete(&dataobject.TPlanTask{}).Error; e != nil {
+		if e := d.Where("neg_id = ?", negID).Delete(&dataobject.TPlanTask{}).Error; e != nil {
 			return e
 		}
 
-		if e := d.Where("turn_id = ?", turnId).Delete(&dataobject.TPlanGap{}).Error; e != nil {
+		if e := d.Where("neg_id = ?", negID).Delete(&dataobject.TPlanGap{}).Error; e != nil {
 			return e
 		}
 
-		if e := d.Where("turn_id = ?", turnId).Delete(&dataobject.TArtifact{}).Error; e != nil {
+		if e := d.Where("neg_id = ?", negID).Delete(&dataobject.TArtifact{}).Error; e != nil {
 			return e
 		}
 
-		return d.Where("turn_id = ?", turnId).Delete(&dataobject.TPlan{}).Error
+		return d.Where("neg_id = ?", negID).Delete(&dataobject.TPlan{}).Error
 	})
 
 	if err != nil {
@@ -265,9 +283,9 @@ func (db *OrchestratorAccessor) SaveDecision(decision *dataobject.TIntentionDeci
 	}
 
 	err := db.gormDb.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "turn_id"}, {Name: "attempt"}},
+		Columns: []clause.Column{{Name: "neg_id"}, {Name: "turn_id"}, {Name: "attempt"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"session_id", "operator_hash", "skill_id", "decision", "reason", "missing", "rounds", "elapsed_ms"}),
+			"neg_id", "session_id", "operator_hash", "skill_id", "decision", "reason", "missing", "rounds", "elapsed_ms"}),
 	}).Create(decision).Error
 	if err != nil {
 		return exception2.DatabaseExecErrEx2("OrchestratorAccessor:SaveDecision error:%s", err.Error())

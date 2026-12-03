@@ -281,6 +281,7 @@ DROP TABLE IF EXISTS t_plan;
 
 CREATE TABLE t_plan (
                         id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                        neg_id         VARCHAR(36)  NOT NULL DEFAULT '',
                         turn_id        VARCHAR(64)  NOT NULL UNIQUE,
                         session_id     VARCHAR(40)  NOT NULL,
                         skill_id       VARCHAR(16)  NOT NULL,
@@ -291,13 +292,19 @@ CREATE TABLE t_plan (
                         task_count     INTEGER      NOT NULL DEFAULT 0,
                         est_tokens     INTEGER      NOT NULL DEFAULT 0,
                         est_latency_ms INTEGER      NOT NULL DEFAULT 0,
+                        material_files INTEGER      NOT NULL DEFAULT 0,
+                        material_bytes INTEGER      NOT NULL DEFAULT 0,
+                        status         VARCHAR(16)  NOT NULL DEFAULT '',
                         lint_ok        INTEGER      NOT NULL DEFAULT 0,
                         created_at     INTEGER      NOT NULL DEFAULT 0,
                         updated_at     INTEGER      NOT NULL DEFAULT 0
 );
+-- SavePlan 的 ON CONFLICT(neg_id,session_id,turn_id) 必须能匹配到这个索引
+CREATE UNIQUE INDEX uk_t_plan_neg_session_turn ON t_plan(neg_id, session_id, turn_id);
 
 CREATE TABLE t_plan_task (
                              id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                             neg_id       VARCHAR(36) NOT NULL ,
                              turn_id      VARCHAR(64)   NOT NULL,
                              task_id      VARCHAR(128)  NOT NULL,
                              kind         VARCHAR(16)   NOT NULL DEFAULT '',
@@ -345,18 +352,23 @@ CREATE UNIQUE INDEX uk_t_artifact_rev ON t_artifact(turn_id, name, rev);
 
 CREATE TABLE IF NOT EXISTS t_intention_decision (
     ID         INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id VARCHAR(64) NOT NULL,
-    turn_id    VARCHAR(64) NOT NULL UNIQUE,
-    attempt  INTEGER NOT NULL,
-    skill_id   VARCHAR(16) NOT NULL DEFAULT '',
-    decision   VARCHAR(24) NOT NULL,
+    neg_id VARCHAR(36) NOT NULL DEFAULT '',
+    sender VARCHAR(32) NOT NULL DEFAULT '',
+    session_id VARCHAR(64) NOT NULL DEFAULT '',
+    turn_id    VARCHAR(64) NOT NULL,
+    attempt  INTEGER NOT NULL DEFAULT 1,
+    skill_id   VARCHAR(64) NOT NULL DEFAULT '',
+    question VARCHAR(512) NOT NULL DEFAULT '',
+    decision   VARCHAR(24) NOT NULL DEFAULT '',
     reason     VARCHAR(512) NOT NULL DEFAULT '',
     missing    VARCHAR(512) NOT NULL DEFAULT '',
     rounds     INTEGER     NOT NULL DEFAULT 0,
     elapsed_ms INTEGER     NOT NULL DEFAULT 0,
-    operator_hash VARCHAR(64) NOT NULL,
+    operator_hash VARCHAR(64) NOT NULL DEFAULT '',
     created_at INTEGER     NOT NULL DEFAULT 0
 );
+-- SaveDecision 的 ON CONFLICT(neg_id,turn_id,attempt)
+CREATE UNIQUE INDEX IF NOT EXISTS uk_t_decision_neg_turn_attempt ON t_intention_decision(neg_id, turn_id, attempt);
 
 -- 可观测性相关的表
 CREATE TABLE IF NOT EXISTS t_negotiation_probe (
@@ -368,63 +380,60 @@ CREATE TABLE IF NOT EXISTS t_negotiation_probe (
     round INTEGER NOT NULL DEFAULT 1,
     seq INTEGER NOT NULL DEFAULT 0,
     tool VARCHAR(64) NOT NULL,
-    args_digest CHAR(16),
+    args_digest VARCHAR(64),
     args_bytes INTEGER NOT NULL DEFAULT 0,
     outcome VARCHAR(24) NOT NULL,
     elapsed_ms INTEGER NOT NULL DEFAULT 0,
     out_bytes INTEGER NOT NULL DEFAULT 0,
-    out_digest CHAR(16), out_head VARCHAR(200),
+    out_digest VARCHAR(64),
+    out_head VARCHAR(200),
     rule VARCHAR(64),
     created_at INTEGER NOT NULL
     );
 CREATE INDEX IF NOT EXISTS idx_t_probe_turn ON t_negotiation_probe(turn_id);
 CREATE INDEX IF NOT EXISTS idx_t_probe_time ON t_negotiation_probe(created_at);
 
+
+-- t_approval：每轮、每类审批的最终结果（含拒绝/超时/断连/中断）
+-- decision 取值：approved / rejected / timeout / client_gone / interrupted / pending
+--   * pending：G8 的"审批请求"占位行，决策后会被 upsert 成终态
+--   * no_waiter（超时后再点按钮）按设计**不入库**：只记 approve_no_waiter_total
+--     指标 + warn 日志，避免 (turn_id,kind,...) 唯一键覆盖已终结的审计行
 CREATE TABLE IF NOT EXISTS t_approval (
-                                          id INTEGER PRIMARY KEY AUTOINCREMENT,
-                                          turn_id VARCHAR(64) NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    neg_id VARCHAR(48) NOT NULL DEFAULT '',
+    turn_id VARCHAR(64) NOT NULL,
     kind VARCHAR(24) NOT NULL,
-    session_id VARCHAR(64),                    -- A7:审计按会话串联
-    requested_at INTEGER NOT NULL,             -- A2:秒
-    decided_at INTEGER,                        -- A2:秒
+    session_id VARCHAR(64),
+    sender VARCHAR(32) NOT NULL DEFAULT '',
+    attempt INTEGER NOT NULL DEFAULT 0,
+    stage VARCHAR(16) NOT NULL DEFAULT '',
+    tool VARCHAR(32) NOT NULL DEFAULT '',
+    rule VARCHAR(64) NOT NULL DEFAULT '',
+    sensitive INTEGER NOT NULL DEFAULT 0,
+    requested_at INTEGER NOT NULL,
+    decided_at INTEGER,
     decision VARCHAR(24),
     waited_ms INTEGER NOT NULL DEFAULT 0,
-    operator_hash VARCHAR(64),                 -- A9:64位hex
-    task_count INTEGER NOT NULL DEFAULT 0,
-    wave_count INTEGER NOT NULL DEFAULT 0,
     warning_count INTEGER NOT NULL DEFAULT 0,
+    repeat_count INTEGER NOT NULL DEFAULT 0, -- 表示多次审批
     reason VARCHAR(400),
     created_at INTEGER NOT NULL
     );
-CREATE UNIQUE INDEX IF NOT EXISTS uk_t_approval_turn ON t_approval(turn_id, kind);
+
+-- 与 accessor 的 OnConflict 必须一致
+CREATE UNIQUE INDEX IF NOT EXISTS uk_t_approval_turn
+    ON t_approval(turn_id, kind, attempt, tool, rule);
 CREATE INDEX IF NOT EXISTS idx_t_approval_session ON t_approval(session_id);
+CREATE INDEX IF NOT EXISTS idx_t_approval_time ON t_approval(created_at);
 
 -- A9/A10:长度口径
 -- t_negotiation_probe: args_digest VARCHAR(64), out_digest VARCHAR(64), out_head VARCHAR(512)
 -- t_audit_deny:        path_digest VARCHAR(64), path_masked VARCHAR(512), reason VARCHAR(512)
 CREATE INDEX IF NOT EXISTS idx_t_probe_turn  ON t_negotiation_probe(turn_id);
 CREATE INDEX IF NOT EXISTS idx_t_probe_time  ON t_negotiation_probe(created_at);
-CREATE INDEX IF NOT EXISTS idx_t_deny_turn   ON t_audit_deny(turn_id);
-CREATE INDEX IF NOT EXISTS idx_t_deny_time   ON t_audit_deny(created_at);
 CREATE INDEX IF NOT EXISTS idx_t_deny_session ON t_audit_deny(session_id);
 
-CREATE TABLE IF NOT EXISTS t_audit_deny (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    attempt INTEGER NOT NULL,
-    turn_id VARCHAR(64),
-    session_id VARCHAR(64),
-    operator_hash VARCHAR(64) NOT NULL DEFAULT 0,
-    stage VARCHAR(16) NOT NULL,
-    tool VARCHAR(64) NOT NULL,
-    rule VARCHAR(64) NOT NULL,
-    path_digest CHAR(16),
-    path_masked VARCHAR(256),
-    reason VARCHAR(400),
-    sensitive INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
-    );
-CREATE INDEX IF NOT EXISTS idx_t_deny_turn ON t_audit_deny(turn_id);
-CREATE INDEX IF NOT EXISTS idx_t_deny_time ON t_audit_deny(created_at);
 
 COMMIT;
 

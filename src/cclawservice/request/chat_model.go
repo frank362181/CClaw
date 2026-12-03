@@ -36,6 +36,7 @@ type ChatResponse struct {
 
 // ChatApprovalRequest 审批的决策参数
 type ChatApprovalRequest struct {
+	NegID    string `json:"negId"`
 	TurnId   string `json:"turnId"`
 	Approved bool   `json:"approved"`
 }

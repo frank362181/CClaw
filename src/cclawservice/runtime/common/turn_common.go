@@ -210,6 +210,9 @@ type TurnTiming struct {
 	SkillMs       int64 // 技能读盘 + 工具合成
 	PromptMs      int64 // 意图门 + system prompt + 首轮计划
 
+	NegotiationMs int64 // 协商阶段,含plan展开/预算
+	ApprovalMs    int64 // 人工审批等待
+
 	LlmMs     int64 // 所有上游调用耗时之和
 	ToolsMs   int64 // 所有工具调用之和
 	Rounds    int   // 上游调用轮次

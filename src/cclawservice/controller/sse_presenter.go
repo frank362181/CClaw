@@ -140,6 +140,22 @@ func (p *SSEPresenter) OnStatus(code, text string) {
 	})
 }
 
+// OnPlanApproval 下发"计划待审批"并附带协商ID
+//
+// negId 是客户端回传审批决策时必须带上的凭据:
+// 它把这次人工决策写进与本次协商同一条记录,便于"协商->审批->执行"串联审计。
+func (p *SSEPresenter) OnPlanApproval(negID, text string) {
+	p.lock.Lock()
+	p.lastProgressAt = pCommon.GetDatetimeUtilityInstance().GetNow()
+	p.lock.Unlock()
+
+	p.emit("status", gin.H{
+		"status": "plan.approval",
+		"text":   text,
+		"negId":  negID,
+	})
+}
+
 func (p *SSEPresenter) OnTool(evt cCommon.ToolEvent) {
 	p.lock.Lock()
 	p.lastProgressAt = pCommon.GetDatetimeUtilityInstance().GetNow()
@@ -389,3 +405,4 @@ func (p *SSEPresenter) heartbeatLoop(ctx context.Context, interval time.Duration
 // compile assert
 var _ cCommon.ISink = (*SSEPresenter)(nil)
 var _ cCommon.IApprovalAwareSink = (*SSEPresenter)(nil)
+var _ cCommon.IPlanApprovalSink = (*SSEPresenter)(nil)

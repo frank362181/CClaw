@@ -12,6 +12,7 @@ package dataobject
 // TPlan 计划,包含预算估算
 type TPlan struct {
 	Id            int64  `gorm:"column:id;primaryKey" json:"Id"`
+	NegID         string `gorm:"column:neg_id;uniqueIndex" json:"neg_id"`
 	TurnId        string `gorm:"column:turn_id" json:"TurnId"`
 	SessionId     string `gorm:"column:session_id" json:"SessionId"`
 	SkillId       string `gorm:"column:skill_id" json:"SkillId"`
@@ -35,6 +36,7 @@ func (TPlan) TableName() string { return "t_plan" }
 // TPlanTask 表示计划中的一个任务
 type TPlanTask struct {
 	Id          int64  `gorm:"column:id;primaryKey" json:"Id"`
+	NegID       string `gorm:"column:neg_id;uniqueIndex" json:"neg_id"`
 	TurnId      string `gorm:"column:turn_id;uniqueIndex:uk_turn_task,priority 1" json:"TurnId"`
 	TaskId      string `gorm:"column:task_id;uniqueIndex:uk_turn_task,priority 2" json:"TaskId"`
 	Kind        string `gorm:"column:kind" json:"Kind"`
@@ -88,10 +90,13 @@ func (TArtifact) TableName() string { return "t_artifact" }
 // TIntentionDecision 问题意图识别的结果
 type TIntentionDecision struct {
 	Id           int64  `gorm:"column:id;primaryKey" json:"Id"`
+	NegID        string `gorm:"column:neg_id" json:"NegId"`  // primary key,业务意义
+	Sender       string `gorm:"column:sender" json:"Sender"` // 表示协商者
 	SessionId    string `gorm:"column:session_id" json:"SessionId"`
 	TurnId       string `gorm:"column:turn_id" json:"TurnId"`
 	Attempt      int    `gorm:"column:attempt" json:"Attempt"`
 	SkillId      string `gorm:"column:skill_id" json:"SkillId"`
+	Question     string `gorm:"column:question" json:"Question"`
 	Decision     string `gorm:"column:decision" json:"Decision"`
 	Reason       string `gorm:"column:reason" json:"Reason"`
 	Missing      string `gorm:"column:missing" json:"Missing"`

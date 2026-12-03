@@ -9,6 +9,7 @@ package dataobject
 
 type TNegotiationProbe struct {
 	Id         int64  `gorm:"column:id;primaryKey" json:"Id"`
+	NegID      string `gorm:"column:neg_id" json:"NegID"`
 	SessionId  string `gorm:"column:session_id" json:"SessionId"`
 	TurnId     string `gorm:"column:turn_id" json:"TurnId"`
 	Attempt    int    `gorm:"column:attempt" json:"Attempt"`
@@ -30,38 +31,27 @@ type TNegotiationProbe struct {
 func (TNegotiationProbe) TableName() string { return "t_negotiation_probe" }
 
 type TApproval struct {
-	Id           int64  `gorm:"column:id;primaryKey" json:"Id"`
-	SessionId    string `gorm:"column:session_id" json:"SessionId"`
-	TurnId       string `gorm:"column:turn_id" json:"TurnId"`
-	Kind         string `gorm:"column:kind" json:"Kind"`
-	RequestedAt  int64  `gorm:"column:requested_at" json:"RequestedAt"`
-	DecidedAt    int64  `gorm:"column:decided_at" json:"DecidedAt"`
-	Decision     string `gorm:"column:decision" json:"Decision"`
-	WaitedMs     int64  `gorm:"column:waited_ms" json:"WaitedMs"`
-	OperatorHash string `gorm:"column:operator_hash" json:"OperatorHash"`
-	TaskCount    int    `gorm:"column:task_count" json:"TaskCount"`
-	WaveCount    int    `gorm:"column:wave_count" json:"WaveCount"`
+	Id        int64  `gorm:"column:id;primaryKey" json:"Id"`
+	NegID     string `gorm:"column:neg_id" json:"NegId"`
+	SessionId string `gorm:"column:session_id" json:"SessionId"`
+	TurnId    string `gorm:"column:turn_id" json:"TurnId"`
+	Sender    string `gorm:"column:sender" json:"Sender"`
+	Kind      string `gorm:"column:kind" json:"Kind"`
+	Attempt   int    `gorm:"column:attempt" json:"Attempt"`
+	Stage     string `gorm:"column:stage" json:"Stage"`
+
+	Tool        string `gorm:"column:tool" json:"Tool"`
+	RequestedAt int64  `gorm:"column:requested_at" json:"RequestedAt"`
+	DecidedAt   int64  `gorm:"column:decided_at" json:"DecidedAt"`
+	Decision    string `gorm:"column:decision" json:"Decision"`
+	WaitedMs    int64  `gorm:"column:waited_ms" json:"WaitedMs"`
+
 	WarningCount int    `gorm:"column:warning_count" json:"WarningCount"`
+	RepeatCount  int    `gorm:"column:repeat_count" json:"RepeatCount"` // 1 = 首次,> 1表示多次
+	Rule         string `gorm:"column:rule" json:"Rule"`
+	Sensitive    bool   `gorm:"column:sensitive" json:"Sensitive"`
 	Reason       string `gorm:"column:reason" json:"Reason"`
 	CreatedAt    int64  `gorm:"column:created_at" json:"CreatedAt"`
 }
 
 func (TApproval) TableName() string { return "t_approval" }
-
-type TAuditDeny struct {
-	Id           int64  `gorm:"column:id;primaryKey" json:"Id"`
-	TurnId       string `gorm:"column:turn_id" json:"TurnId"`
-	SessionId    string `gorm:"column:session_id" json:"SessionId"`
-	Attempt      int    `gorm:"column:attempt" json:"Attempt"` // 0 表示非协商值
-	OperatorHash string `gorm:"column:operator_hash" json:"OperatorHash"`
-	Stage        string `gorm:"column:stage" json:"Stage"`
-	Tool         string `gorm:"column:tool" json:"Tool"`
-	Rule         string `gorm:"column:rule" json:"Rule"`
-	PathDigest   string `gorm:"column:path_digest" json:"PathDigest"`
-	PathMasked   string `gorm:"column:path_masked" json:"PathMasked"`
-	Reason       string `gorm:"column:reason" json:"Reason"`
-	Sensitive    bool   `gorm:"column:sensitive" json:"Sensitive"`
-	CreatedAt    int64  `gorm:"column:created_at" json:"CreatedAt"`
-}
-
-func (TAuditDeny) TableName() string { return "t_audit_deny" }

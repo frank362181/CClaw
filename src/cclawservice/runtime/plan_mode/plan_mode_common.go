@@ -16,6 +16,47 @@ import (
 	"my.favorite/cclawservice/model/dataobject"
 )
 
+// NegotiationInput 协商的3，4道闸门的输入参数(协商 + spec校验 + 计划展开)
+type NegotiationInput struct {
+	SessionID string
+	TurnID    string
+	Message   string
+	Sender    string          // 谁发送的
+	Provider  dataobject.TLlm // LLM provider
+	WorkRoot  string
+
+	SkillID  string
+	SkillDoc hCommon.SkillDocument
+
+	SystemTools          []llmproto.Tool
+	SystemToolExtraFacts map[string]string
+
+	NegSpec bizCommon.INegotiationSpec // 由service层注入
+
+	Sink  cCommon.ISink
+	Rules toolexecutor.ToolConfigRules
+
+	SystemToolInvoker ISopToolInvoker
+}
+
+// NegotiationOutput 三态语义:
+//
+//	Ready = true -> 参数可用,Spec 有效,可以继续展开计划
+//	End = true -> 本轮已由协商给出结论(追问 / 参数不可用)
+//	两者都是false -> 未进入 / 不适用 / 协商失败,调用方落回单轮直聊
+type NegotiationOutput struct {
+	NegID string // 表示业务意义的唯一协商ID,唯一来源于NegotiationResponse
+	Ready bool
+	Spec  bizCommon.ISpec
+
+	End    bool   //表示协商是否终结
+	Answer string // End = true 时作为本轮正文
+
+	// 多目标明细
+	Targets  []NegotiationTarget
+	Warnings []string
+}
+
 // NegotiationRequest 协商请求
 type NegotiationRequest struct {
 	TurnID    string
@@ -52,8 +93,9 @@ type NegotiationRequest struct {
 	SystemToolInvoker ISopToolInvoker
 }
 
-// NegotiationResult 一次协商的结果
-type NegotiationResult struct {
+// NegotiationResponse 一次协商的结果
+type NegotiationResponse struct {
+	NegID    string // 表示协商的结果的业务意义的ID
 	Decision NegotiationDecision
 	Reason   string
 	Missing  []string
@@ -70,63 +112,23 @@ type NegotiationResult struct {
 }
 
 // Planned 是否应当进入plan mode模式
-func (n NegotiationResult) Planned() bool {
+func (n NegotiationResponse) Planned() bool {
 	return n.Decision == DecisionProceed
 }
 
 // INegotiator 协商接口
 type INegotiator interface {
-	Negotiate(ctx context.Context, request NegotiationRequest) (NegotiationResult, error)
+	Negotiate(ctx context.Context, request NegotiationRequest) (NegotiationResponse, error)
 }
 
 type NopNegotiator struct {
 }
 
-func (NopNegotiator) Negotiate(ctx context.Context, request NegotiationRequest) (NegotiationResult, error) {
-	return NegotiationResult{
+func (NopNegotiator) Negotiate(ctx context.Context, request NegotiationRequest) (NegotiationResponse, error) {
+	return NegotiationResponse{
 		Decision: DecisionNotApplicable,
 		Reason:   "negotiator disabled",
 	}, nil
-}
-
-// NegotiationInput 协商的3，4道闸门的输入参数(协商 + spec校验 + 计划展开)
-type NegotiationInput struct {
-	SessionID string
-	TurnID    string
-	Message   string
-	Sender    string          // 谁发送的
-	Provider  dataobject.TLlm // LLM provider
-	WorkRoot  string
-
-	SkillID  string
-	SkillDoc hCommon.SkillDocument
-
-	SystemTools          []llmproto.Tool
-	SystemToolExtraFacts map[string]string
-
-	NegSpec bizCommon.INegotiationSpec // 由service层注入
-
-	Sink  cCommon.ISink
-	Rules toolexecutor.ToolConfigRules
-
-	SystemToolInvoker ISopToolInvoker
-}
-
-// NegotiationOutput 三态语义:
-//
-//	Ready = true -> 参数可用,Spec 有效,可以继续展开计划
-//	End = true -> 本轮已由协商给出结论(追问 / 参数不可用)
-//	两者都是false -> 未进入 / 不适用 / 协商失败,调用方落回单轮直聊
-type NegotiationOutput struct {
-	Ready bool
-	Spec  bizCommon.ISpec
-
-	End    bool   //表示协商是否终结
-	Answer string // End = true 时作为本轮正文
-
-	// 多目标明细
-	Targets  []NegotiationTarget
-	Warnings []string
 }
 
 // PlanModeEngineInput 计划执行的输入

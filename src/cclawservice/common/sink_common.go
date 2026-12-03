@@ -63,3 +63,12 @@ type IStreamedSink interface {
 type IApprovalAwareSink interface {
 	SetAwaitingApproval(awaiting bool)
 }
+
+// IPlanApprovalSink 能把审批请求连同协商ID一起下发给客户端的sink
+//
+// 单独成接口而不是塞进 ISink:同步路径的 NopSink 无需实现;
+// negID 是审批落库(t_approval.neg_id)与协商记录(t_negotiation_probe)关联的唯一凭据,
+// 客户端点"执行/取消"时必须原样回传。
+type IPlanApprovalSink interface {
+	OnPlanApproval(negID, text string)
+}

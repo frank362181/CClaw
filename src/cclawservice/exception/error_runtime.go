@@ -20,6 +20,7 @@ import (
 const (
 	codeRuntimeClientError = codeErrorRuntimeClientBase + 1 + iota
 	codePermissionDeniedError
+	codeDiagnosticsError
 )
 
 // RuntimeClientKind harness 调用上游失败(构造请求/解析响应/空响应等)。
@@ -37,6 +38,13 @@ var (
 		Code:       codePermissionDeniedError,
 		HTTPStatus: http.StatusOK,
 		Msg:        "无权限",
+	})
+
+	DiagnosticParameterKind = apperr.Register(apperr.Kind{
+		Name:       "harness.diagnostic_parameter",
+		Code:       codeDiagnosticsError,
+		HTTPStatus: http.StatusOK,
+		Msg:        "请求参数异常",
 	})
 )
 

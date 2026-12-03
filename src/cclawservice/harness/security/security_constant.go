@@ -8,13 +8,6 @@
 
 package security
 
-type InteractiveApprovalType string
-
-const (
-	InteractiveApprovalLocate InteractiveApprovalType = "locate" // 从用户的question中先识别时的确认
-	InteractiveApprovalPlan   InteractiveApprovalType = "plan"
-)
-
 const (
 	maxSignatureForRepeatToolCalling = 512 //是否重复调用时对工具结果进行签名的前缀token数量
 )

@@ -51,7 +51,7 @@ func NewIntentionNegotiator(transport common.ITransportClient, config config.Cha
 	return intentionNegotiator
 }
 
-func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequest) (NegotiationResult, error) {
+func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequest) (NegotiationResponse, error) {
 	start := pCommon.GetDatetimeUtilityInstance().GetNow()
 	timeout := req.Timeout
 	if timeout <= 0 {
@@ -66,8 +66,6 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 		maxRounds = 1
 	}
 	req.MaxRounds = maxRounds
-
-	ctx = observatory.WithAttempt(ctx, req.Attempt)
 
 	// 总预算 + 每轮预算:避免一次LLM慢响应就将整个协商过程拖死
 	totalCtx, cancelTotal := context.WithTimeout(ctx, timeout)
@@ -84,14 +82,19 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 	}
 
 	messages := chatCommon.BuildSimpleChatMessage(BuildIntentionSystemPrompt(req), BuildUserPrompt(req))
-	negotiationResult := NegotiationResult{Decision: DecisionFailed}
+	negotiationResponse := NegotiationResponse{
+		NegID:    pCommon.GenerateUUID(), // 唯一来源,业务表达意义的协商ID,全局唯一
+		Decision: DecisionFailed,
+	}
 	toolCalls := 0
 	terminalRejected := 0
+	totalCtx = observatory.WithNegID(totalCtx, negotiationResponse.NegID)
+	totalCtx = observatory.WithAttempt(totalCtx, req.Attempt)
 
 	for round := 1; round <= maxRounds; round++ {
 		if err := totalCtx.Err(); err != nil {
-			negotiationResult.Reason = "negotiation canceled:" + err.Error()
-			return n.onFinished(negotiationResult, round-1, toolCalls, start), nil
+			negotiationResponse.Reason = "negotiation canceled:" + err.Error()
+			return n.onFinished(negotiationResponse, round-1, toolCalls, start), nil
 		}
 
 		last := round == maxRounds
@@ -120,8 +123,8 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 				continue
 			}
 
-			negotiationResult.Reason = "negotiation upcall failed:" + err.Error()
-			return n.onFinished(negotiationResult, round-1, toolCalls, start), nil
+			negotiationResponse.Reason = "negotiation upcall failed:" + err.Error()
+			return n.onFinished(negotiationResponse, round-1, toolCalls, start), nil
 		}
 
 		// 观测性
@@ -137,14 +140,15 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 					// 兜底:固有思考模型拿不到required时,常见做法是将结论写成"我选择如下..."
 					if parsed, pErr := ParseNegotiationStartArg(raw, req.NegSpec); pErr == nil {
 						logging.LogInfoF("plan negotiation: terminal decision parsed from text, turn=%s,round=%d", req.TurnID, round)
+						parsed.NegID = negotiationResponse.NegID // 文本兜底路径同样必须回填协商ID
 						parsed.Rounds = round
 						parsed.ToolCalls = toolCalls
 						return n.onFinished(parsed, round, toolCalls, start), nil
 					}
 				}
 
-				negotiationResult.Reason = "model did not call " + IntentionToolStart
-				return n.onFinished(negotiationResult, round, toolCalls, start), nil
+				negotiationResponse.Reason = "model did not call " + IntentionToolStart
+				return n.onFinished(negotiationResponse, round, toolCalls, start), nil
 			}
 
 			messages = append(messages,
@@ -169,6 +173,7 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 					messages = append(messages, chatCommon.BuildToolMessage(call.ID, err.Error()))
 					continue
 				}
+				parsed.NegID = negotiationResponse.NegID // 唯一来源:LLM 参数里没有 NegID,必须回填本次协商的生成值
 				parsed.Rounds = round
 				parsed.ToolCalls = toolCalls
 
@@ -183,6 +188,7 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 
 				// 终止轮拒绝探测登记留痕,否则"为什么没表态"查不到
 				observatory.OnProbe(observatory.ProbeEvent{
+					NegID:   negotiationResponse.NegID,
 					TurnID:  req.TurnID,
 					Attempt: req.Attempt,
 					Round:   round,
@@ -191,6 +197,7 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 					Outcome: observatory.ProbeOutcomeTerminalRejected,
 					Rule:    "terminal_round",
 				})
+
 				messages = append(messages, chatCommon.BuildToolMessage(call.ID, `{"error":"terminal round: probe tools are disabled, you must call intention_start"}`))
 
 				if terminalRejected == 1 {
@@ -205,15 +212,15 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 			probeReq.Seq = toolSeq
 			probeReq.Round = round
 			probeCtx, probeCancel := context.WithTimeout(totalCtx, minProbeTimeout)
-			body := ExecProbe(probeCtx, probeReq, call)
+			body := ExecProbe(probeCtx, negotiationResponse.NegID, probeReq, call)
 			probeCancel()
 
 			messages = append(messages, chatCommon.BuildToolMessage(call.ID, pCommon.TruncateRunes(body, 4000, cCommon.TruncatedMarker)))
 		}
 	}
 
-	negotiationResult.Reason = NegotiationResultRoundsExhausted
-	return n.onFinished(negotiationResult, maxRounds, toolCalls, start), nil
+	negotiationResponse.Reason = NegotiationResultRoundsExhausted
+	return n.onFinished(negotiationResponse, maxRounds, toolCalls, start), nil
 }
 
 // ============================= private functions & methods =====================
@@ -233,7 +240,7 @@ func (n *IntentionNegotiator) negotiateOnce(parent context.Context, req Negotiat
 	})
 }
 
-func (n *IntentionNegotiator) onFinished(result NegotiationResult, rounds int, toolCalls int, start time.Time) NegotiationResult {
+func (n *IntentionNegotiator) onFinished(result NegotiationResponse, rounds int, toolCalls int, start time.Time) NegotiationResponse {
 	result.Rounds = rounds
 	result.ToolCalls = toolCalls
 	result.ElapsedMs = pCommon.MilliDiff(start)

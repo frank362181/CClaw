@@ -80,7 +80,7 @@ func reportTurnTiming(ctx context.Context, turn TurnTiming, fn onTurnTimingEvent
 
 // getTurnTimeDiff 返回 一回合中分阶段与总时长的差值
 func getTurnTimeDiff(t TurnTiming) int64 {
-	covered := t.GateMs + t.RouteMs + t.SkillMs + t.PromptMs + t.LlmMs + t.ToolsMs
+	covered := t.GateMs + t.RouteMs + t.SkillMs + t.PromptMs + t.LlmMs + t.ToolsMs + t.NegotiationMs + t.ApprovalMs
 	return t.TotalMs - covered
 }
 
@@ -110,9 +110,10 @@ func observerLlmTiming(t LlmCallTiming) {
 }
 
 func observerTurnTiming(t TurnTiming) {
-	logging.LogInfoF("turn timing: turn=%s agent=%s total=%dms gate=%dms route=%dms skill=%dms prompt=%dms llm=%dms(%d轮) tool=%dms(%d次) first_visible=%dms reply=%drune err=%s",
-		t.TurnScope, t.AgentId, t.TotalMs, t.GateMs, t.RouteMs, t.SkillMs, t.PromptMs,
-		t.LlmMs, t.Rounds, t.ToolsMs, t.ToolCalls, t.FirstVisibleMs, t.ReplyRunes, t.Err)
+	logging.LogInfoF("turn timing: turn=%s agent=%s total=%dms gate=%dms route=%dms skill=%dms prompt=%dms neg=%dms approval=%dms llm=%dms(%d轮) "+
+		"tool=%dms(%d次) first_visible=%dms reply=%drune err=%s", t.TurnScope, t.AgentId, t.TotalMs, t.GateMs, t.RouteMs, t.SkillMs, t.PromptMs,
+		t.NegotiationMs, t.ApprovalMs, t.LlmMs, t.Rounds, t.ToolsMs, t.ToolCalls,
+		t.FirstVisibleMs, t.ReplyRunes, t.Err)
 
 	if t.TotalMs >= TimingWarnTotalMs {
 		logging.LogWarnF("turn timing slow turn: turn=%s total=%dms route=%dms llm=%dms(%d轮) tool=%dms first_visible=%dms",

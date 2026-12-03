@@ -114,13 +114,13 @@ func (e *PlanChatBotRunner) Run(ctx context.Context, req PlanRequest) (PlanResul
 	artifactRepo := NewArtifactMgr()
 	resumeArtifact(artifactRepo, state)
 
-	if err := e.planStorage.SavePlan(ctx, req.TurnID, req.SessionID, req.PlanMem, req.Spec); err != nil {
+	if err := e.planStorage.SavePlan(ctx, req.PlanMem.NegID, req.TurnID, req.SessionID, req.PlanMem, req.Spec); err != nil {
 		// plan保存失败就返回,即缺失审计
 		return PlanResult{}, fmt.Errorf("executor:failed to save:%w", err)
 	}
 
 	// 必须在SavePlan之后
-	_ = e.planStorage.MarkPlanStatus(ctx, req.TurnID, req.SessionID, StatusRunning)
+	_ = e.planStorage.MarkPlanStatus(ctx, req.PlanMem.NegID, StatusRunning)
 
 	stateMu := &sync.Mutex{}
 	aborted := false
@@ -215,7 +215,7 @@ func (e *PlanChatBotRunner) Run(ctx context.Context, req PlanRequest) (PlanResul
 	e.finishUnreached(req, state, stateMu, artifactRepo, aborted)
 
 	// 终态写入,必须在finishUnreached之后
-	_ = e.planStorage.MarkPlanStatus(ctx, req.TurnID, req.SessionID, getPlanStatus(aborted, state.AbortReason, state))
+	_ = e.planStorage.MarkPlanStatus(ctx, req.PlanMem.NegID, getPlanStatus(aborted, state.AbortReason, state))
 
 	return PlanResult{
 		State: state,
@@ -289,7 +289,7 @@ func (e *PlanChatBotRunner) runToolTask(ctx context.Context, req PlanRequest, pl
 		return
 	}
 
-		raw, err := req.Tool.Invoke(ctx, req.SessionID, planTask.Action, args)
+	raw, err := req.Tool.Invoke(ctx, req.PlanMem.NegID, req.SessionID, planTask.Action, args)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			// ctx已取消时工具根本没启动,如果直接跳过记录到表中会造成统计失真

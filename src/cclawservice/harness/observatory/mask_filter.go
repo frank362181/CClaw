@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"my.favorite/cclawservice/harness/observatory/metrics"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -25,6 +26,8 @@ type MaskRedactor struct {
 
 	allow []*regexp.Regexp
 }
+
+var maskPathPattern = regexp.MustCompile(`(?:[A-Za-z]:)?(?:/[^\s,，。;；:：()（）"']+)+`)
 
 // NewMaskRedactor 不同场景需要不同的实例
 func NewMaskRedactor(config RedactConfig) *MaskRedactor {
@@ -71,23 +74,6 @@ func (m *MaskRedactor) MaskText(text string) string {
 	return out
 }
 
-func (m *MaskRedactor) MaskReason(text string) string {
-	out := m.MaskText(text)
-	if out == pCommon.BlankString {
-		return text
-	}
-
-	m.lock.RLock()
-	enabled := m.config.Enabled
-	m.lock.RUnlock()
-
-	if !enabled {
-		return out
-	}
-
-	return regexp.MustCompile(`(?:[A-Za-z]:)?(?:/[^\s,，。;；:：()（）"']+)+`).ReplaceAllStringFunc(out, pCommon.MaskPath)
-}
-
 func (m *MaskRedactor) MaskPath(path string) string {
 	m.lock.RLock()
 	enabled := m.config.Enabled
@@ -98,4 +84,34 @@ func (m *MaskRedactor) MaskPath(path string) string {
 	}
 
 	return pCommon.MaskPath(path)
+}
+
+func (m *MaskRedactor) MaskForDB(text string) string {
+	m.lock.RLock()
+	enabled, redactDB, dryRun, allow := m.config.Enabled, m.config.RedactDB, m.config.DryRun, m.allow
+	m.lock.RUnlock()
+
+	text = strings.TrimSpace(text)
+	if !enabled || !redactDB || len(text) == 0 {
+		return text
+	}
+
+	for _, pattern := range allow {
+		if pattern.MatchString(text) {
+			return text
+		}
+	}
+
+	if dryRun {
+		metrics.GetMetricsRepo().
+			Counter("obs_redact_would_total", metrics.Labels{"outlet": "db"}).Inc()
+		return text
+	}
+
+	out := pCommon.MaskText(text)
+	if out == pCommon.BlankString {
+		out = text
+	}
+
+	return maskPathPattern.ReplaceAllStringFunc(out, pCommon.MaskPath)
 }

@@ -10,7 +10,6 @@ import (
 
 	"my.favorite/cclawservice/harness/observatory"
 	pCommon "my.favorite/platformutility/common"
-	"my.favorite/platformutility/common/hash"
 )
 
 // executorCore 串行/并行 共用的单次执行实现
@@ -50,24 +49,24 @@ func (e *executorCore) executeOne(ctx context.Context, env ToolEnv, invocation T
 	}()
 
 	ledgerIdx = ledger.Start(oc.Name, oc.CallAt)
-
+	
 	// 规则检查
 	permission := env.AdmitRule(invocation)
 	if !permission.Allow {
 		// 2.权限拒绝审计
 		stage := observatory.StageFrom(ctx)
 		observatory.OnDeny(observatory.DenyEvent{
-			Attempt:      observatory.AttemptFrom(ctx),
-			TurnID:       env.TurnID,
-			SessionID:    env.SessionID, // 审计按会话聚合
-			OperatorHash: env.OperatorHash,
-			Stage:        stage,
-			Tool:         invocation.Name(),
-			Rule:         permission.Rule,
-			PathDigest:   hash.Sha256Ex(permission.TargetPath),
-			PathMasked:   observatory.MaskPath(permission.TargetPath),
-			Reason:       permission.Reason,
-			Sensitive:    permission.Sensitive, // 命中 denyRoots 即敏感拒绝
+			NegID:     observatory.NegIDFrom(ctx),
+			Attempt:   observatory.AttemptFrom(ctx),
+			TurnID:    env.TurnID,
+			SessionID: env.SessionID, // 审计按会话聚合
+			Sender:    env.Sender,
+			Stage:     stage,
+			Tool:      invocation.Name(),
+			Rule:      permission.Rule,
+			Decision:  observatory.ApprovalDecisionRejected,
+			Reason:    permission.Reason,
+			Sensitive: permission.Sensitive, // 命中 denyRoots 即敏感拒绝
 		})
 		oc.Reason = permission.Error(oc.Name)
 		return oc // 不执行,保持原样,便于复盘

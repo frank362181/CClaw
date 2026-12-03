@@ -121,7 +121,7 @@ func BuildUserPrompt(req NegotiationRequest) string {
 	return "用户原话：" + strings.TrimSpace(req.Question)
 }
 
-func NeedMoreInfoText(result NegotiationResult) string {
+func NeedMoreInfoText(result NegotiationResponse) string {
 	reason := strings.TrimSpace(result.Reason)
 
 	missing := make([]string, 0, len(result.Missing))

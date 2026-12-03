@@ -85,10 +85,15 @@ type TurnTiming struct {
 	LlmMs    int64 // ⑤.所有上游调用 TotalMs 之和
 	ToolsMs  int64 // ⑥.所有工具执行之和
 
+	NegotiationMs int64
+	ApprovalMs    int64
+
 	Rounds    int
 	ToolCalls int
 
-	FirstVisibleMs int64 //回合开始 -> 首个"内容类"事件(正文/思考/工具);不包含status
+	//回合开始 -> 首个"内容类"事件(正文/思考/工具);不包含status
+	// 0 表示本轮无可测量首字
+	FirstVisibleMs int64
 
 	ReplyRunes int
 	TotalMs    int64
@@ -97,6 +102,7 @@ type TurnTiming struct {
 
 // ProbeEvent 协商探测事件
 type ProbeEvent struct {
+	NegID      string // 协商唯一编号
 	SessionID  string
 	TurnID     string
 	Attempt    int
@@ -114,12 +120,14 @@ type ProbeEvent struct {
 	Rule       string
 }
 
-// NegotiationEvent 一轮协商最终结论
+// NegotiationEvent 一轮协商事件
 type NegotiationEvent struct {
+	NegID      string
+	SessionID  string
 	Attempt    int // 第几次尝试
 	TurnID     string
 	SkillId    string
-	Decision   NegotiationDecision
+	Decision   string
 	ReasonCode string
 	Rounds     int
 	ElapsedMs  int64
@@ -127,31 +135,34 @@ type NegotiationEvent struct {
 
 // ApprovalEvent 审批事件
 type ApprovalEvent struct {
-	TurnID       string
-	SessionId    string
-	Kind         string
-	RequestedAt  int64
-	DecidedAt    int64
-	Decision     ApprovalDecision
-	WaitedMs     int64
-	OperatorHash string
-	TaskCount    int
-	WaveCount    int
+	NegID     string
+	SessionID string
+	TurnID    string
+	Sender    string
+	Attempt   int
+	Kind      string
+	Stage     string
+
+	RequestedAt int64
+	DecidedAt   int64
+	Decision    ApprovalDecision
+
 	WarningCount int
+	WaitedMs     int64
 	Reason       string
 }
 
 // DenyEvent 权限拒绝审计事件:tool_configured_rule / executeOne发出
 type DenyEvent struct {
-	Attempt      int
-	TurnID       string
-	SessionID    string
-	OperatorHash string
-	Stage        string // negotiation / execution
-	Tool         string
-	Rule         string
-	PathDigest   string
-	PathMasked   string
-	Reason       string
-	Sensitive    bool // 命中denyRoots 等敏感规则
+	NegID     string
+	Attempt   int
+	TurnID    string
+	SessionID string
+	Sender    string
+	Stage     string // negotiation / execution
+	Tool      string
+	Decision  ApprovalDecision
+	Rule      string
+	Reason    string
+	Sensitive bool // 命中denyRoots 等敏感规则
 }

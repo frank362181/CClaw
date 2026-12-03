@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	pCommon "my.favorite/platformutility/common"
-	"my.favorite/platformutility/common/hash"
 )
 
 // ToolEnv 一次工具执行所需的环境。
@@ -28,7 +27,7 @@ type ToolEnv struct {
 	TurnID    string
 	SessionID string // 会话标识,仅用于审计
 
-	OperatorHash string // 操作者hash,用于审计,空表示匿名(系统触发)
+	Sender string // 操作者hash,用于审计,空表示匿名(系统触发)
 }
 
 func NewToolEnv(resolver IScriptsResolver, workRoot, scope, sessionId, turnId, sender string, rules ToolConfigRules) ToolEnv {
@@ -39,7 +38,7 @@ func NewToolEnv(resolver IScriptsResolver, workRoot, scope, sessionId, turnId, s
 		ScopeName:       scope,
 		SessionID:       sessionId,
 		TurnID:          turnId,
-		OperatorHash:    hash.Sha256Ex(sender),
+		Sender:          sender,
 	}
 }
 

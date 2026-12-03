@@ -262,10 +262,11 @@ export const API = {
      * @param {boolean} approved true=执行 false=取消
      * @param {string} token 登录令牌（AUTHORIZATION 请求头）
      */
-    async approveChat(turnId, approved, token) {
+    async approveChat(turnId, approved, negId, token) {
         if (!turnId) throw new Error('缺少轮次标识，无法审批');
 
-        const body = { turnId, approved: !!approved };
+        // negId 来自 SSE 的 plan.approval 事件，后端用它把人工决策写进同一条协商记录
+        const body = { negId: negId || '', turnId, approved: !!approved };
         const TIMESTAMP = String(Math.floor(Date.now() / 1000));
         const NONCE = getRandomNonce();
         const SIGNATURE = await HmacSHA256Hex(CONFIG.SIGN_KEY, JSON.stringify(body) + TIMESTAMP + NONCE);

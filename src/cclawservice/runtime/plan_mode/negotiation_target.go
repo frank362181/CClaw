@@ -101,7 +101,7 @@ func BuildTargetWarnings(targets []NegotiationTarget, projectDir string) []strin
 
 		switch {
 		case !target.Found:
-			reason := strings.TrimSpace(target.Reason)
+			reason := normalizeTargetReason(target.Reason)
 			if reason == pCommon.BlankString {
 				reason = "未找到材料目录"
 			}
@@ -151,4 +151,26 @@ func fallbackTargetName(dir string) string {
 	}
 
 	return name
+}
+
+var skipSuffixes = []string{
+	"（本轮跳过）", "(本轮跳过)", "（本轮不执行）", "(本轮不执行)",
+}
+
+func normalizeTargetReason(reason string) string {
+	s := strings.TrimSpace(reason)
+	for {
+		trimmed := s
+		for _, suffix := range skipSuffixes {
+			trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, suffix))
+		}
+
+		if trimmed == s {
+			break
+		}
+
+		s = trimmed
+	}
+
+	return strings.TrimRight(s, "，,;；。 ")
 }

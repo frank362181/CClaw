@@ -6,6 +6,13 @@
 
 package observatory
 
+type InteractiveApprovalType string
+
+const (
+	InteractiveApprovalLocate InteractiveApprovalType = "locate" // 从用户的question中先识别时的确认
+	InteractiveApprovalPlan   InteractiveApprovalType = "plan"
+)
+
 type ProbeOutcome string
 
 const (
@@ -15,14 +22,10 @@ const (
 	ProbeOutcomeError            ProbeOutcome = "error"
 )
 
-type NegotiationDecision string
-
 const (
-	NegotiationDecisionProceed        NegotiationDecision = "proceed"
-	NegotiationDecisionNeedMoreInfo   NegotiationDecision = "need_more_info"
-	NegotiationDecisionNotApplicable  NegotiationDecision = "not_applicable"
-	NegotiationDecisionFailed         NegotiationDecision = "failed"
-	NegotiationDecisionValidateFailed NegotiationDecision = "validate_failed"
+	StageNegotiation = "negotiation"
+	StageExecution   = "execution"
+	StageApproval    = "approval"
 )
 
 type ApprovalDecision string
@@ -33,10 +36,6 @@ const (
 	ApprovalDecisionTimeout     ApprovalDecision = "timeout"
 	ApprovalDecisionClientGone  ApprovalDecision = "client_gone"
 	ApprovalDecisionInterrupted ApprovalDecision = "interrupted"
+	ApprovalDecisionPending     ApprovalDecision = "pending"   // 已请求,未决策
 	ApprovalDecisionNoWaiter    ApprovalDecision = "no_waiter" // 超时后用户才点按钮
-)
-
-const (
-	StageNegotiation = "negotiation"
-	StageExecution   = "execution"
 )

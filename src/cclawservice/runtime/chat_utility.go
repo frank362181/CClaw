@@ -166,6 +166,9 @@ func ToTurnTiming(t *chatCommon.TurnTiming) observatory.TurnTiming {
 		LlmMs:    t.LlmMs,
 		ToolsMs:  t.ToolsMs,
 
+		NegotiationMs: t.NegotiationMs,
+		ApprovalMs:    t.ApprovalMs,
+
 		Rounds:    t.Rounds,
 		ToolCalls: t.ToolCalls,
 	}

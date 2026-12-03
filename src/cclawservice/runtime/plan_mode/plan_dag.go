@@ -5,7 +5,10 @@
 package plan_mode
 
 import (
+	"my.favorite/cclawservice/harness/observatory/metrics"
 	chatCommon "my.favorite/cclawservice/runtime/common"
+	"my.favorite/cclawservice/runtime/cost"
+	"my.favorite/platformutility/logging"
 )
 
 const (
@@ -46,11 +49,27 @@ type PlanDAG struct {
 	Tasks          []PlanDAGNode `json:"tasks"`
 }
 
-func BuildDAG(plan Plan) PlanDAG {
+func BuildDAG(plan Plan, scale cost.MaterialScaleSnapshot) PlanDAG {
+	ingestMs := cost.EstimateMaterialLatency(scale, 0).Milliseconds()
+	if ingestMs <= 0 {
+		ingestMs = estMsPerToolCall
+	}
 	nodes := make([]PlanDAGNode, 0, len(plan.Tasks))
+	levelMax := make(map[int]int64, 8)
+	levelPeak := make(map[int]string, 8)
 
+	var estMs int64
 	for _, task := range plan.Tasks {
-		estMs := estimateTaskMilliSecond(task)
+		if task.ID == "ingest" && ingestMs > 0 {
+			estMs = ingestMs
+		} else {
+			estMs = estimateTaskMilliSecond(task)
+		}
+
+		if !task.Conditional && estMs > levelMax[task.Depth] {
+			levelMax[task.Depth] = estMs
+			levelPeak[task.Depth] = task.ID
+		}
 
 		nodes = append(nodes, PlanDAGNode{
 			ID:          task.ID,
@@ -69,30 +88,33 @@ func BuildDAG(plan Plan) PlanDAG {
 		})
 	}
 
+	for i := range nodes {
+		if levelPeak[nodes[i].Depth] == nodes[i].ID {
+			nodes[i].Critical = true
+		}
+	}
+
+	derivedWaves := 0
+	for _, node := range nodes {
+		if node.Depth+1 > derivedWaves {
+			derivedWaves = node.Depth + 1
+		}
+	}
+
 	waveCount := plan.Waves // 波次 = 最大深度 + 1,非节点数
 	if waveCount <= 0 {
-		for _, node := range nodes {
-			if node.Depth+1 > waveCount {
-				waveCount = node.Depth + 1
-			}
-		}
+		waveCount = derivedWaves
+	} else if derivedWaves > 0 && waveCount != derivedWaves {
+		metrics.GetMetricsRepo().
+			Counter("plan_dag_wave_mismatch_total", metrics.Labels{"skill": plan.SkillID}).Inc()
+		logging.LogWarnF("plan dag: waveCount mismatch skill=%s declared=%d derived=%d, use derived",
+			plan.SkillID, waveCount, derivedWaves)
+		waveCount = derivedWaves
 	}
 
 	taskCount := plan.TaskCount
 	if taskCount <= 0 {
 		taskCount = len(nodes)
-	}
-
-	levelMax := map[int]int64{}
-	for _, node := range nodes {
-		if node.EstMs > levelMax[node.Depth] {
-			levelMax[node.Depth] = node.EstMs
-		}
-	}
-
-	var criticalPathMs int64
-	for _, ms := range levelMax {
-		criticalPathMs += ms
 	}
 
 	return PlanDAG{
@@ -101,13 +123,38 @@ func BuildDAG(plan Plan) PlanDAG {
 		WaveCount:      waveCount,
 		EstTokens:      plan.EstTokens,
 		EstLatencyMs:   plan.EstLatency.Milliseconds(),
-		CriticalPathMs: criticalPathMs,
+		CriticalPathMs: estimateCriticalPathMilliSecond(plan.Tasks, ingestMs),
 		MaterialFiles:  plan.MaterialFiles,
 		MaterialBytes:  plan.MaterialBytes,
 		Targets:        plan.Targets,
 		Warnings:       plan.Warnings,
 		Tasks:          nodes,
 	}
+}
+
+func estimateCriticalPathMilliSecond(tasks []PlanTask, ingestMs int64) int64 {
+	levelMax := make(map[int]int64, 8)
+	for _, task := range tasks {
+		if task.Conditional {
+			continue
+		}
+
+		ms := estimateTaskMilliSecond(task)
+		if task.ID == "ingest" && ingestMs > 0 {
+			ms = ingestMs
+		}
+
+		if ms > levelMax[task.Depth] {
+			levelMax[task.Depth] = ms
+		}
+	}
+
+	var total int64
+	for _, ms := range levelMax {
+		total += ms
+	}
+
+	return total
 }
 
 func estimateTaskMilliSecond(task PlanTask) int64 {

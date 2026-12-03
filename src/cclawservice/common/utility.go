@@ -13,8 +13,10 @@ package common
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"my.favorite/cclawservice/common/llmproto"
 	"my.favorite/cclawservice/model/dataobject"
@@ -144,6 +146,30 @@ func NormalizeCompactId(compactId string) string {
 // 前缀会占用 CompactIdLen 的额度(前缀 + 32 字符 UUID 超长时截断),故前缀宜短。
 func NewCompactId(prefix string) string {
 	return NormalizeCompactId(prefix + pCommon.GenerateUUID())
+}
+
+func NormalizeLocalTime(from, to int64, loc *time.Location) (int64, int64, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
+
+	now := time.Now().Unix()
+	if to <= 0 || to > now {
+		to = now
+	}
+
+	if from <= 0 {
+		// 往前取一天的开始日期
+		fromStartDay := time.Now().In(loc)
+		fromStart := time.Date(fromStartDay.Year(), fromStartDay.Month(), fromStartDay.Day(), 0, 0, 0, 0, loc)
+		from = fromStart.Add(-24 * time.Hour).Unix()
+	}
+
+	if from >= to {
+		return 0, 0, fmt.Errorf("invalid date range")
+	}
+
+	return from, to, nil
 }
 
 // IsInterrupted 用于报告一次失败是否属于“被中断”(用户取消/客户断开/任务超时)

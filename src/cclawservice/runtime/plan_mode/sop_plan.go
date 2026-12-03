@@ -569,8 +569,10 @@ func estimatePlanPayload(planTasks []PlanTask, waves int, planArgs PlanArguments
 
 	tokens += cost.EstimateMaterialsToken(planArgs.ScaleSnapshot, planArgs.ScaleSnapshot.MaterialTokensPerFile, planArgs.ScaleSnapshot.MaterialTokensCapacity)
 	workPayload.EstTokens = tokens
-	workPayload.EstLatency = time.Duration(waves)*planArgs.RoundP95 +
-		cost.EstimateMaterialLatency(planArgs.ScaleSnapshot, planArgs.ScaleSnapshot.MaterialIngestTimeoutPerFile)
+	ingestMs := cost.EstimateMaterialLatency(planArgs.ScaleSnapshot, planArgs.ScaleSnapshot.MaterialIngestTimeoutPerFile).Milliseconds()
+
+	workPayload.EstLatency = time.Duration(estimateCriticalPathMilliSecond(planTasks, ingestMs)) * time.Millisecond
+
 	workPayload.EstLatencyMs = workPayload.EstLatency.Milliseconds()
 
 	return workPayload

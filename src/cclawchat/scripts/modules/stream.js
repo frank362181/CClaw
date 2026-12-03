@@ -95,7 +95,7 @@ export const StreamEngine = {
                 // 计划待审批:在气泡内渲染"执行 / 取消"。
                 // 注意不能在这里结束流 —— 用户点"执行"后,同一个 SSE 连接会继续推送执行事件。
                 if (status?.status === 'plan.approval') {
-                    ChatPage.showPlanApproval(msgId, turnId);
+                    ChatPage.showPlanApproval(msgId, turnId, status?.negId);
                 }
             },
             delta => {

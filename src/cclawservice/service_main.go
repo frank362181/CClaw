@@ -144,6 +144,7 @@ func (m *ServiceMain) Init() error {
 	m.setupSwaggerController()
 
 	observatory.RegisterObservatory(m.database, observatory.RedactConfig{Enabled: true, RedactDB: true, DryRun: false})
+	observatory.StartRetentionCleaner() // 启动diagnostic 清理daemon
 
 	return nil
 }
@@ -240,9 +241,12 @@ func (m *ServiceMain) SetupAgentController() error {
 func (m *ServiceMain) SetupChatController() error {
 	// 获取聊天的配置信息
 	chattingConfig, _ := selfconfig.LoadChatConfig(m.configHelper)
+
+	// 获取拦截器、filter
+	interceptors := interceptor.GetInterceptors()
+
 	// 工具执行的配置规则
 	toolRules := core2.GetToolConfigRules(chattingConfig)
-
 	chatService := service.GetChattingService(m.database, chattingConfig, m.agentRepo, toolRules)
 	chatController := selfController.GetChatController(chatService, m.concurrent)
 
@@ -251,18 +255,33 @@ func (m *ServiceMain) SetupChatController() error {
 	urlFunMap[cCommon.RelativeChatStreamUrl] = chatController.ChatStream
 	urlFunMap[cCommon.RelativeChatApprovalUrl] = chatController.ApproveChat
 	urlFunMap[cCommon.RelativeChatInterruptUrl] = chatController.InterruptChat
-	urlFunMap[cCommon.RelativeGetSessions] = chatController.GetSessions
-	urlFunMap[cCommon.RelativeGetSessionTurns] = chatController.GetSessionTurns
+	urlFunMap[cCommon.RelativeGetSessionsUrl] = chatController.GetSessions
+	urlFunMap[cCommon.RelativeGetSessionTurnsUrl] = chatController.GetSessionTurns
 
 	// 复用登录控制器创建的 APIGroupRequire 分组(含认证 interceptor),
 	// 因此本方法必须后于 SetupLoginController 调用。
-	interceptors := interceptor.GetInterceptors()
 	err := m.baseRouter.SetupControllerEx(webbase.HttpMethodPost, basic.APIGroupRequire, urlFunMap, interceptors)
 	if err != nil {
 		logging.LogErrorF("failed to setup chat controller,err:%s", err.Error())
 		return exception.WebServerErrEx2("failed to setup chat controller,error:%s", err.Error())
 	}
 
+	// 注册metrics,diagnostic
+	observatorySvc, err := service.GetObservatoryService(m.database)
+	if err != nil {
+		logging.LogErrorF("failed to create observatory service,err:%s", err.Error())
+		return exception.WebServerErrEx2("failed to get observatory service,error:%s", err.Error())
+	}
+	observatoryController := selfController.GetObservabilityController(observatorySvc)
+	observatoryUrlFuncMap := map[string]gin.HandlerFunc{
+		cCommon.RelativeDiagnosticUrl: observatoryController.Diagnostic,
+		cCommon.RelativeMetricsUrl:    observatoryController.Metric,
+	}
+	err = m.baseRouter.SetupControllerEx(webbase.HttpMethodGet|webbase.HttpMethodPost, basic.APIGroupRequire, observatoryUrlFuncMap, interceptors)
+	if err != nil {
+		logging.LogErrorF("failed to setup observatory controller,err:%s", err.Error())
+		return exception.WebServerErrEx2("failed to setup observatory controller,error:%s", err.Error())
+	}
 	return nil
 }
 
@@ -297,7 +316,7 @@ func (m *ServiceMain) Destroy() {
 	if m.baseRouter != nil {
 		_ = m.baseRouter.Shutdown()
 	}
-	_ = concurrency.GetTaskManager().Close(nil)
+	_ = concurrency.GetTaskManager().Close(nil) // CancelScope + CancelDaemon + Drain等
 
 	runtime.GetTransportPool().Close()           // 彻底关闭所有链接
 	concurrency.GetConcurrentAdvance().Destroy() //释放agent gate

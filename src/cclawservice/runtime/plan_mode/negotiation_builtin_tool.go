@@ -56,7 +56,7 @@ func GetNegotiationTools(skillId string, spec bizCommon.INegotiationSpec, extraT
 }
 
 // ExecProbe 执行内置的协商工具
-func ExecProbe(ctx context.Context, req NegotiationRequest, call llmproto.ToolCall) string {
+func ExecProbe(ctx context.Context, negID string, req NegotiationRequest, call llmproto.ToolCall) string {
 	toolName := strings.ToLower(strings.TrimSpace(call.Function.Name))
 
 	if IsIntentionStart(toolName) {
@@ -79,7 +79,7 @@ func ExecProbe(ctx context.Context, req NegotiationRequest, call llmproto.ToolCa
 
 	start := pCommon.GetDatetimeUtilityInstance().GetNow()
 	ctx = observatory.WithStage(ctx, observatory.StageNegotiation)
-	body, err := req.SystemToolInvoker.InvokeRaw(ctx, req.SessionID, toolName, call.Function.Arguments)
+	body, err := req.SystemToolInvoker.InvokeRaw(ctx, negID, req.SessionID, toolName, call.Function.Arguments)
 	elapsed := pCommon.MilliDiff(start)
 
 	outcome := observatory.ProbeOutcomeOK
@@ -91,14 +91,16 @@ func ExecProbe(ctx context.Context, req NegotiationRequest, call llmproto.ToolCa
 		outHead = err.Error()
 
 		if deniedErr, ok := errors.AsType[*toolexecutor.DeniedError](err); ok {
-			rule = deniedErr.Rule // 例:read-outside-root,与可t_audit_deny对齐
+			outcome = observatory.ProbeOutcomeDenied
+			rule = deniedErr.Rule // 例:read-outside-root
 		}
-	} else if strings.Contains(body, `"error"`) {
+	} else if strings.Contains(outHead, `"error"`) {
 		outcome = observatory.ProbeOutcomeError
 		rule = "tool_error_payload"
 	}
 
 	observatory.OnProbe(observatory.ProbeEvent{
+		NegID:      negID,
 		SessionID:  req.SessionID,
 		TurnID:     req.TurnID,
 		Attempt:    req.Attempt,
@@ -111,7 +113,7 @@ func ExecProbe(ctx context.Context, req NegotiationRequest, call llmproto.ToolCa
 		Outcome:    outcome,
 		ElapsedMs:  elapsed,
 		OutBytes:   len(body),
-		OutDigest:  hash.Sha256Ex(body),
+		OutDigest:  hash.Sha256Ex(outHead),
 		OutHead:    outHead,
 		Rule:       rule,
 	})
@@ -195,15 +197,15 @@ type negotiationStartArgument struct {
 }
 
 // ParseNegotiationStartArg 对intentionNegotiation 的参数进行解析,形成NegotiationResult,校验在biz层进行
-func ParseNegotiationStartArg(raw string, spec bizCommon.INegotiationSpec) (NegotiationResult, error) {
+func ParseNegotiationStartArg(raw string, spec bizCommon.INegotiationSpec) (NegotiationResponse, error) {
 	var args negotiationStartArgument
 	if err := pCommon.UnmarshalJson(raw, &args); err != nil {
-		return NegotiationResult{}, fmt.Errorf("negotiation: invalid argument: %w", err)
+		return NegotiationResponse{}, fmt.Errorf("negotiation: invalid argument: %w", err)
 	}
 
 	decision := NegotiationDecision(strings.TrimSpace(args.Decision))
 	if !decision.Valid() {
-		return NegotiationResult{}, fmt.Errorf("negotiation: unknown decision: %s", args.Decision)
+		return NegotiationResponse{}, fmt.Errorf("negotiation: unknown decision: %s", args.Decision)
 	}
 
 	missing := make([]string, 0, len(args.Missing))
@@ -239,9 +241,9 @@ func ParseNegotiationStartArg(raw string, spec bizCommon.INegotiationSpec) (Nego
 
 	decoded, err := decodeNegotiationParams(spec, args.Spec)
 	if err != nil {
-		return NegotiationResult{}, err
+		return NegotiationResponse{}, err
 	}
-	return NegotiationResult{
+	return NegotiationResponse{
 		Decision: decision,
 		Reason:   strings.TrimSpace(args.Reason),
 		Missing:  missing,

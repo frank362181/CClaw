@@ -8,7 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	cCommon "my.favorite/cclawservice/common"
 	myException "my.favorite/cclawservice/exception"
-	"my.favorite/cclawservice/harness/security"
+	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/cclawservice/request"
 	"my.favorite/cclawservice/runtime"
 	chatCommon "my.favorite/cclawservice/runtime/common"
@@ -283,7 +283,7 @@ func (cc *ChatController) ApproveChat(c *gin.Context) {
 		return
 	}
 
-	if err := chatService.Approve(loginSession.LoginName, req.TurnId, security.InteractiveApprovalPlan, req.Approved); err != nil {
+	if err := chatService.Approve(req.NegID, loginSession.LoginName, req.TurnId, observatory.InteractiveApprovalPlan, req.Approved); err != nil {
 		respondChatError(c, err)
 		return
 	}

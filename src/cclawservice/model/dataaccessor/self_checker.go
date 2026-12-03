@@ -9,52 +9,40 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gorm"
 	exception2 "my.favorite/cclawservice/exception"
+	"my.favorite/cclawservice/model/dataobject"
 )
 
-// orchestratorUpsertKey 描述各表 upsert 所依赖的唯一键。
-//
-// 这里只校验“列组合上是否存在唯一约束”，不校验索引名 ——
-// ON CONFLICT(...) 依赖的是唯一性本身，索引叫什么名字无关
-// 按名字硬编码会在索引改名/换名后产生假报错
+var orchestratorModels = []any{
+	&dataobject.TPlan{},
+	&dataobject.TPlanTask{},
+	&dataobject.TPlanGap{},
+	&dataobject.TArtifact{},
+	&dataobject.TApproval{},
+	&dataobject.TNegotiationProbe{},
+	&dataobject.TIntentionDecision{},
+}
+
+// orchestratorUpsertKey 描述各表 upsert 所依赖的唯一键
 var orchestratorUpsertKey = []struct {
 	Table   string
 	Columns []string
 }{
-	{"t_plan", []string{"turn_id"}},
-	{"t_plan_task", []string{"turn_id", "task_id"}},
-	{"t_plan_gap", []string{"turn_id", "round", "task_id", "code"}},
-	{"t_artifact", []string{"turn_id", "name", "rev"}},
-	{"t_approval", []string{"turn_id", "kind"}},
-	{"t_intention_decision", []string{"turn_id", "attempt"}},
-}
-
-var orchestratorSchema = map[string][]string{
-	"t_plan": {"turn_id", "session_id", "skill_id", "spec_json", "platter_json", "json_digest",
-		"waves", "task_count", "est_tokens", "est_latency_ms", "material_files", "material_bytes", "lint_ok", "created_at", "updated_at"},
-	"t_plan_task": {"turn_id", "task_id", "kind", "action", "section", "status", "tries",
-		"started_at", "ended_at", "input_digest", "output_name", "gate_pass", "err", "updated_at"},
-	"t_plan_gap": {"turn_id", "round", "code", "task_id", "section", "severity", "detail",
-		"fixed", "created_at"},
-	"t_artifact": {"turn_id", "name", "rev", "kind", "ref", "digest", "size",
-		"fields_json", "created_at"},
-	"t_approval": {"session_id", "turn_id", "kind", "requested_at", "decided_at",
-		"decision", "waited_ms", "operator_hash", "task_count", "wave_count",
-		"warning_count", "reason", "created_at"},
-
-	"t_audit_deny": {"turn_id", "session_id", "operator_hash", "attempt", "stage",
-		"tool", "rule", "path_digest", "path_masked", "reason", "sensitive", "created_at"},
-	"t_intention_decision": {"turn_id", "attempt", "session_id", "operator_hash",
-		"skill_id", "decision", "reason", "missing", "rounds", "elapsed_ms", "created_at"},
-	"t_negotiation_probe": {"turn_id", "session_id", "attempt", "max_rounds", "round",
-		"seq", "tool", "args_digest", "args_bytes", "outcome", "elapsed_ms", "out_bytes",
-		"out_digest", "out_head", "rule", "created_at"},
+	{"t_plan", []string{"neg_id", "session_id", "turn_id"}},                // orchestrator_accessor.SavePlan
+	{"t_plan_task", []string{"turn_id", "task_id"}},                        // orchestrator_accessor.UpsertTask
+	{"t_approval", []string{"turn_id", "kind", "attempt", "tool", "rule"}}, // observability_accessor.SaveApproval
+	{"t_intention_decision", []string{"neg_id", "turn_id", "attempt"}},     // orchestrator_accessor.SaveDecision
 }
 
 func (db *OrchestratorAccessor) CheckSchema() error {
+	schema, err := db.expectedSchema()
+	if err != nil {
+		return exception2.DatabaseExecErrEx2("orchestrator schema: derive expected columns failed:%s", err.Error())
+	}
 	problems := make([]string, 0, 8)
 
-	for table, expectCols := range orchestratorSchema {
+	for table, expectCols := range schema {
 		existing := make([]string, 0, 16)
 		query := fmt.Sprintf("select name from pragma_table_info(%s)", quoteSQLiteName(table))
 		if err := db.gormDb.Raw(query).Scan(&existing).Error; err != nil {
@@ -68,12 +56,12 @@ func (db *OrchestratorAccessor) CheckSchema() error {
 
 		have := make(map[string]struct{}, len(existing))
 		for _, col := range existing {
-			have[col] = struct{}{}
+			have[strings.ToLower(col)] = struct{}{} //有时候主键是ID,归一化
 		}
 
 		miss := make([]string, 0, 4)
 		for _, col := range expectCols {
-			if _, ok := have[col]; !ok {
+			if _, ok := have[strings.ToLower(col)]; !ok {
 				miss = append(miss, col)
 			}
 		}
@@ -113,7 +101,7 @@ func (db *OrchestratorAccessor) hasUniqueKey(table string, cols []string) (bool,
 
 	want := make(map[string]struct{}, len(cols))
 	for _, col := range cols {
-		want[col] = struct{}{}
+		want[strings.ToLower(col)] = struct{}{}
 	}
 
 	for _, index := range indexes {
@@ -129,7 +117,7 @@ func (db *OrchestratorAccessor) hasUniqueKey(table string, cols []string) (bool,
 
 		matched := true
 		for _, col := range got {
-			if _, ok := want[col]; !ok {
+			if _, ok := want[strings.ToLower(col)]; !ok {
 				matched = false
 				break
 			}
@@ -147,4 +135,19 @@ func (db *OrchestratorAccessor) hasUniqueKey(table string, cols []string) (bool,
 // 参数必须是字符串字面量，不能使用绑定参数。
 func quoteSQLiteName(name string) string {
 	return "'" + strings.ReplaceAll(name, "'", "''") + "'"
+}
+
+// expectedSchema 推导 "表名 -> 期望列"
+func (db *OrchestratorAccessor) expectedSchema() (map[string][]string, error) {
+	out := make(map[string][]string, len(orchestratorModels))
+
+	for _, model := range orchestratorModels {
+		stmt := &gorm.Statement{DB: db.gormDb}
+		if err := stmt.Parse(model); err != nil {
+			return nil, fmt.Errorf("parse model %T: %w", model, err)
+		}
+		out[stmt.Schema.Table] = stmt.Schema.DBNames
+	}
+
+	return out, nil
 }

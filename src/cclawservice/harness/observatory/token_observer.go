@@ -73,6 +73,11 @@ func reportTokenUsage(provider dataobject.TLlm, stream bool, u *llmproto.ChatCom
 
 	cost := float64(u.PromptTokens)/1e6*float64(provider.InputCost) +
 		float64(u.CompletionTokens)/1e6*float64(provider.OutputCost)
+	labels = metrics.Labels{
+		"provider": provider.ProviderId,
+		"model":    provider.GetModelName(),
+		"kind":     "cost",
+	}
 	metricsRepo.Counter("llm_cost_total", labels).AddFloat(cost)
 
 	// 调用观察者函数

@@ -355,7 +355,8 @@ export const ChatPage = {
 
     // 计划待审批:在气泡内插入"执行 / 取消"操作条。
     // 后端在 status=plan.approval 之后阻塞等待 /chat/approve,超时(approvalTimeout 秒)后自行取消。
-    showPlanApproval(msgId, turnId) {
+    // negId 由 SSE 事件下发,必须原样回传,否则审批无法与本次协商关联。
+    showPlanApproval(msgId, turnId, negId) {
         const container = this.els.messageList;
         const msgEl = container.querySelector(`.message[data-msg-id="${msgId}"]`);
         if (!msgEl) return;
@@ -379,7 +380,7 @@ export const ChatPage = {
             bar.querySelectorAll('button').forEach(btn => { btn.disabled = true; });
 
             try {
-                await API.approveChat(turnId, approved, State.user?.token);
+                await API.approveChat(turnId, approved, negId, State.user?.token);
                 bar.remove();
                 this.updateStreamingStatus(msgId, approved ? '已确认，开始执行…' : '已取消执行');
             } catch (err) {

@@ -67,7 +67,7 @@ func (o *OrchestratorStorage) Load(ctx context.Context, sessionId, turnId string
 		return nil, nil
 	}
 
-	plan, err := o.accessor.GetPlan(turnId)
+	plan, err := o.accessor.GetPlanByTurn(turnId)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func (o *OrchestratorStorage) Load(ctx context.Context, sessionId, turnId string
 	}, nil
 }
 
-func (o *OrchestratorStorage) SavePlan(ctx context.Context, turnID, sessionID string, plan plan_mode.Plan, spec bizCommon.ISpec) error {
+func (o *OrchestratorStorage) SavePlan(ctx context.Context, negID, turnID, sessionID string, plan plan_mode.Plan, spec bizCommon.ISpec) error {
 	if !o.Ready() {
 		return nil
 	}
@@ -186,6 +186,7 @@ func (o *OrchestratorStorage) SavePlan(ctx context.Context, turnID, sessionID st
 	o.lock.Unlock()
 
 	return o.accessor.SavePlan(&dataobject.TPlan{
+		NegID:         negID,
 		TurnId:        turnID,
 		SessionId:     sessionID,
 		SkillId:       plan.SkillID,
@@ -203,12 +204,12 @@ func (o *OrchestratorStorage) SavePlan(ctx context.Context, turnID, sessionID st
 	})
 }
 
-func (o *OrchestratorStorage) MarkPlanStatus(ctx context.Context, turnID, sessionID string, status string) error {
-	if !o.Ready() || strings.TrimSpace(turnID) == pCommon.BlankString {
+func (o *OrchestratorStorage) MarkPlanStatus(ctx context.Context, negId string, status string) error {
+	if !o.Ready() || strings.TrimSpace(negId) == pCommon.BlankString {
 		return nil
 	}
 
-	if err := o.accessor.UpdatePlanStatus(sessionID, turnID, status); err != nil {
+	if err := o.accessor.UpdatePlanStatus(negId, status); err != nil {
 		logging.LogWarnF("OrchestratorStorage:mark platter status(%s) error:%s", status, err.Error())
 	}
 

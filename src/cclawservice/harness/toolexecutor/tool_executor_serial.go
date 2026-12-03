@@ -28,7 +28,7 @@ func NewRoundExecutorSerial(runner IScriptRunner) IToolExecutedWrapper {
 func (se *serialExecutor) RunAll(ctx context.Context, env ToolEnv, sessionId string, invocations []ToolInvocation,
 	sink cCommon.IToolEventSink, ledger IToolLedger) []ToolOutcome {
 
-	// 审计需要会话标识(t_audit_deny.session_id):调用方没显式给时才回退到入参
+	// 审计需要会话标识:调用方没显式给时才回退到入参
 	if strings.TrimSpace(env.SessionID) == pCommon.BlankString {
 		env.SessionID = strings.TrimSpace(sessionId)
 	}

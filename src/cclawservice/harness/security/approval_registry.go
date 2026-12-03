@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"my.favorite/cclawservice/common"
+	"my.favorite/cclawservice/harness/observatory"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -41,10 +42,10 @@ func GetApprovalRegistry() *ApprovalRegistry {
 	return approvalRegistry
 }
 
-func (r *ApprovalRegistry) Register(sender, turnId string, kind InteractiveApprovalType) (<-chan ApprovalResponse, func()) {
+func (r *ApprovalRegistry) Register(sender, turnId string, kind observatory.InteractiveApprovalType) (<-chan ApprovalResponse, func()) {
 	decision := make(chan ApprovalResponse, 1)
 	if strings.TrimSpace(string(kind)) == pCommon.BlankString {
-		kind = InteractiveApprovalPlan
+		kind = observatory.InteractiveApprovalPlan
 	}
 	key := GenerateApprovalWaiterKey(sender, common.NormalizeCompactId(turnId), kind) //sender + "|" + common.NormalizeCompactId(turnId)
 
@@ -71,9 +72,9 @@ func (r *ApprovalRegistry) Register(sender, turnId string, kind InteractiveAppro
 }
 
 // Decide 前端提交审批结论; false = 没有正在等待的轮次(超时 / 已结束 / 已被中断)
-func (r *ApprovalRegistry) Decide(sender, turnId string, kind InteractiveApprovalType, reply ApprovalResponse) bool {
+func (r *ApprovalRegistry) Decide(sender, turnId string, kind observatory.InteractiveApprovalType, reply ApprovalResponse) bool {
 	if strings.TrimSpace(string(kind)) == pCommon.BlankString {
-		kind = InteractiveApprovalPlan
+		kind = observatory.InteractiveApprovalPlan
 	}
 	key := GenerateApprovalWaiterKey(sender, common.NormalizeCompactId(turnId), kind)
 
@@ -112,6 +113,7 @@ func (r *ApprovalRegistry) Cancel(sender, turnId string) {
 	for _, ch := range pending {
 		select {
 		case ch <- ApprovalResponse{Approval: false, Interrupted: true}: // <- 带中断语义
+		default: // 已有结论:丢弃中断信号,避免通道满时永久阻塞
 		}
 	}
 }

@@ -45,12 +45,12 @@ func NewSOPTurnToolInvoker(root *chatCommon.TurnState, sink cCommon.ISink, rules
 	}
 }
 
-func (v *SopTurnToolInvoker) InvokeRaw(ctx context.Context, sessionId, toolName, argsJson string) (string, error) {
+func (v *SopTurnToolInvoker) InvokeRaw(ctx context.Context, negID, sessionId, toolName, argsJson string) (string, error) {
 	seq := int(v.seq.Add(1))
 	outcomes := v.toolExecutor.RunAll(ctx, v.root.NewToolEnv(v.rules), sessionId, []toolexecutor.ToolInvocation{{
 		Seq: seq,
 		Call: llmproto.ToolCall{
-			ID:   fmt.Sprintf("plan-%d", seq),
+			ID:   fmt.Sprintf("plan-%s", negID),
 			Type: "function",
 			Function: llmproto.ToolCallFunction{
 				Name:      toolName,
@@ -77,13 +77,13 @@ func (v *SopTurnToolInvoker) InvokeRaw(ctx context.Context, sessionId, toolName,
 	return outcomes[0].Full, nil
 }
 
-func (v *SopTurnToolInvoker) Invoke(ctx context.Context, sessionId, toolName string, args map[string]string) (string, error) {
+func (v *SopTurnToolInvoker) Invoke(ctx context.Context, negID, sessionId, toolName string, args map[string]string) (string, error) {
 	payload, err := pCommon.MarshalJson(args)
 	if err != nil {
 		return pCommon.BlankString, fmt.Errorf("tool invoker: failed to marshal args: %w", err)
 	}
 
-	return v.InvokeRaw(ctx, sessionId, toolName, payload)
+	return v.InvokeRaw(ctx, negID, sessionId, toolName, payload)
 }
 
 func truncateFailure(outcome toolexecutor.ToolOutcome) error {

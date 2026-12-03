@@ -114,6 +114,7 @@ type PlanTarget struct {
 
 // Plan 展开后的完整计划
 type Plan struct {
+	NegID   string     `json:"neg_id"` // 出自哪一次的协商结果
 	SkillID string     `json:"skillId"`
 	Tasks   []PlanTask `json:"tasks"`
 	Waves   int        `json:"waves"` // 可调度任务的最大深度 + 1
@@ -280,9 +281,9 @@ func (p PlanState) SortedArtifacts() []string {
 // ISopToolInvoker 执行一次工具调用,返回原始的JSON文本
 type ISopToolInvoker interface {
 	// InvokeRaw 直接透传模型给的参数JSON
-	InvokeRaw(ctx context.Context, sessionId, toolName, argsJson string) (string, error)
+	InvokeRaw(ctx context.Context, negID, sessionId, toolName, argsJson string) (string, error)
 
-	Invoke(ctx context.Context, sessionId, toolName string, args map[string]string) (string, error)
+	Invoke(ctx context.Context, negID, sessionId, toolName string, args map[string]string) (string, error)
 }
 
 // PlanResumer 从库里读回一轮计划
@@ -297,8 +298,8 @@ type PlanResumer struct {
 
 // IPlanStorage 计划的存储器,可以为空,方便于测试
 type IPlanStorage interface {
-	SavePlan(ctx context.Context, turnID, sessionID string, plan Plan, spec bizCommon.ISpec) error
-	MarkPlanStatus(ctx context.Context, turnID, sessionID string, status string) error
+	SavePlan(ctx context.Context, negId, turnID, sessionID string, plan Plan, spec bizCommon.ISpec) error
+	MarkPlanStatus(ctx context.Context, negID string, status string) error
 	SaveTask(ctx context.Context, turnID string, planTask PlanTask, state PlanTaskState, inputDigest string) error
 	SaveGaps(ctx context.Context, turnID string, round int, gaps []Gap) error
 	SaveArtifact(ctx context.Context, turnID string, artifact Artifact) error
@@ -312,11 +313,11 @@ func NewNoPlanStorage() *NopPlanStorage {
 	return &NopPlanStorage{}
 }
 
-func (NopPlanStorage) SavePlan(ctx context.Context, turnID, sessionID string, plan Plan, spec bizCommon.ISpec) error {
+func (NopPlanStorage) SavePlan(ctx context.Context, negId, turnID, sessionID string, plan Plan, spec bizCommon.ISpec) error {
 	return nil
 }
 
-func (NopPlanStorage) MarkPlanStatus(ctx context.Context, turnID, sessionID string, status string) error {
+func (NopPlanStorage) MarkPlanStatus(ctx context.Context, negID string, status string) error {
 	return nil
 }
 

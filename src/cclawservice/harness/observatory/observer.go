@@ -60,6 +60,28 @@ func OnTokenUsage(provider dataobject.TLlm, stream bool, u *llmproto.ChatComplet
 
 // ======================== block are for calling timing =================
 
+type negIDContextKey struct{}
+
+func WithNegID(ctx context.Context, negID string) context.Context {
+	if negID == pCommon.BlankString {
+		return ctx
+	}
+
+	return context.WithValue(ctx, negIDContextKey{}, negID)
+}
+
+func NegIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return pCommon.BlankString
+	}
+
+	if negID, ok := ctx.Value(negIDContextKey{}).(string); ok {
+		return negID
+	}
+
+	return pCommon.BlankString
+}
+
 type stageContextKey struct{}
 
 func WithStage(ctx context.Context, stage string) context.Context {
@@ -151,8 +173,18 @@ func OnLlmTiming(ctx context.Context, llm dataobject.TLlm, stream bool, lastToke
 
 func OnTurnTiming(ctx context.Context, turnTiming TurnTiming, turnStart time.Time, firstVisibleMs int64, reply string, err error) {
 	turnTiming.TotalMs = pCommon.MilliDiff(turnStart)
-	turnTiming.FirstVisibleMs = firstVisibleMs
 	turnTiming.ReplyRunes = len([]rune(reply))
+
+	// 首字节延迟语义:只有“回合进行中的真的产出过内容”才有意义
+	// 计为 0 表示无内容产出过
+	switch {
+	case firstVisibleMs <= 0:
+		turnTiming.FirstVisibleMs = 0
+	case firstVisibleMs >= turnTiming.TotalMs:
+		turnTiming.FirstVisibleMs = turnTiming.TotalMs
+	default:
+		turnTiming.FirstVisibleMs = firstVisibleMs
+	}
 
 	result := "ok"
 	if err != nil {
@@ -161,7 +193,7 @@ func OnTurnTiming(ctx context.Context, turnTiming TurnTiming, turnStart time.Tim
 	}
 
 	metricsRepo := metrics.GetMetricsRepo()
-	metricsRepo.Counter("turn_total_ms", metrics.Labels{
+	metricsRepo.Counter("turn_completed_total", metrics.Labels{
 		"result": result,
 	}).Inc()
 
@@ -205,3 +237,8 @@ func OnHistogram(name string, labels map[string]any) {
 func MetricsText() string { return metrics.GetMetricsRepo().Render() }
 
 func MetricsSnapshot() map[string]float64 { return metrics.GetMetricsRepo().Snapshot() }
+
+// StartRetentionCleaner 启动diagnostic 记录的清理器
+func StartRetentionCleaner() {
+	observatoryInstance.interactiveObserver.startRetentionCleaner()
+}
