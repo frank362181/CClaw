@@ -414,6 +414,7 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 	// 闸门 4:计划展开 + 预览(展开失败降级单轮)
 	plan, ok := s.planModeEngine.PreviewPlan(turn.Cmd.TurnID, activeSkillId, activeSkillDoc, outcome.Spec, outcome.Targets, sink)
 	plan.NegID = outcome.NegID // 对协商的唯一标识进行赋值
+	plan.Attempt = outcome.Attempt
 	if !ok {
 		return planModeResult{Decision: planModeDecisionSkip}
 	}
@@ -658,6 +659,7 @@ func (s *ChattingService) awaitApproval(ctx context.Context, turn *chatCommon.Tu
 			NegID:        plan.NegID,
 			SessionID:    turn.Cmd.SessionId,
 			TurnID:       turn.Cmd.TurnID,
+			Attempt:      plan.Attempt, // probe/deny 对齐
 			Kind:         string(observatory.InteractiveApprovalPlan),
 			Stage:        observatory.StageApproval,
 			RequestedAt:  requestAtS,

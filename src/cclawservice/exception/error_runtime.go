@@ -18,17 +18,17 @@ import (
 
 // codeRuntimeClientError harness 调用侧内部错误(域内单独占 1 个码位 → 4501)。
 const (
-	codeRuntimeClientError = codeErrorRuntimeClientBase + 1 + iota
+	codeRuntimeError = codeErrorRuntimeBase + 1 + iota
 	codePermissionDeniedError
-	codeDiagnosticsError
+	codeDiagnosticParameterError
+	codeDiagnosticRuntimeError
 )
 
-// RuntimeClientKind harness 调用上游失败(构造请求/解析响应/空响应等)。
-// Code=0:内部成因错误不对外暴露业务码;聊天链路会归一化为 ChatLLMKind。
+// RuntimeKind 内部运行时错误
 var (
-	RuntimeClientKind = apperr.Register(apperr.Kind{
+	RuntimeKind = apperr.Register(apperr.Kind{
 		Name:       "harness.runtime_client",
-		Code:       codeRuntimeClientError,
+		Code:       codeRuntimeError,
 		HTTPStatus: http.StatusInternalServerError,
 		Msg:        basic.ConstInternalServerErrorMsg,
 	})
@@ -42,12 +42,19 @@ var (
 
 	DiagnosticParameterKind = apperr.Register(apperr.Kind{
 		Name:       "harness.diagnostic_parameter",
-		Code:       codeDiagnosticsError,
+		Code:       codeDiagnosticParameterError,
 		HTTPStatus: http.StatusOK,
-		Msg:        "请求参数异常",
+		Msg:        "observability 请求参数异常",
+	})
+
+	DiagnosticRuntimeKind = apperr.Register(apperr.Kind{
+		Name:       "harness.diagnostic_runtime",
+		Code:       codeDiagnosticRuntimeError,
+		HTTPStatus: http.StatusOK,
+		Msg:        "可观测性运行时错误",
 	})
 )
 
-// RuntimeClientErr 运行时客户端错误的哨兵(errors.Is 用)。
-var RuntimeClientErr = RuntimeClientKind.Sentinel()
+// RuntimeErr 运行时客户端错误的哨兵(errors.Is 用)。
+var RuntimeErr = RuntimeKind.Sentinel()
 var PermissionDeniedErr = PermissionDeniedKind.Sentinel()

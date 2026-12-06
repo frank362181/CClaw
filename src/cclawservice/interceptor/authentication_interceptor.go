@@ -5,6 +5,7 @@
 package interceptor
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -12,7 +13,9 @@ import (
 	"my.favorite/cclawservice/common"
 	exception2 "my.favorite/cclawservice/exception"
 	"my.favorite/cclawservice/request"
+	"my.favorite/platformutility/apperr"
 	common2 "my.favorite/platformutility/common"
+	"my.favorite/platformutility/logging"
 	"my.favorite/platformutility/webbase/middleware/basic"
 	"my.favorite/platformutility/webbase/middleware/service"
 )
@@ -76,13 +79,25 @@ func (i *AuthenticationInterceptor) PreHandle(c *gin.Context) bool {
 		return false
 	}
 	loginSession, err1 := userService.GetUserByToken(token)
-	if loginSession == nil || err1 != nil {
+	if err1 != nil {
+		kind := apperr.Of(err1)
+		if kind != nil && errors.Is(kind, exception2.InvalidTokenKind) {
+			// 真正的 token 无效/过期/被替换
+			basic.GetBaseResponser().WriteWithErrorAndAbort(c, kind.HTTPStatus, kind.Code, kind.Msg, nil)
+		}
+
+		// 其余的错误,查库抖动/链接超时等不能伪装成需要重新登录
+		logging.LogErrorF("authentication interceptor: token lookup failed,path=%s,error=%s", reqInfo.RequestPath, err1.Error())
+		basic.GetBaseResponser().WriteWithErrorAndAbort(c, http.StatusInternalServerError, basic.ConstInternalServerError, basic.ConstInternalServerErrorMsg, nil)
+		return false
+	}
+
+	if loginSession == nil {
 		basic.GetBaseResponser().WriteWithErrorAndAbort(c, exception2.InvalidTokenKind.HTTPStatus, exception2.InvalidTokenKind.Code, exception2.InvalidTokenKind.Msg, nil)
 		return false
 	}
 
 	c.Set(common.ContextAuthenticatedUser, loginSession)
-
 	return true
 }
 
@@ -98,9 +113,9 @@ func (i *AuthenticationInterceptor) AfterCompletion(c *gin.Context) {
 * 对是否是不需要token的request path进行判断
  */
 func (i *AuthenticationInterceptor) unwantedTokenUrl(requestPath string) bool {
+	requestPath = strings.TrimRight(strings.TrimSpace(requestPath), "/")
 	for _, url := range i.UnWantedTokenUrls {
-		tempStr := strings.ToLower(url)
-		if strings.EqualFold(tempStr, requestPath) {
+		if strings.EqualFold(strings.TrimRight(strings.TrimSpace(url), "/"), requestPath) {
 			return true
 		}
 	}

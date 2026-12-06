@@ -5,6 +5,7 @@
 package dataaccessor
 
 import (
+	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -16,14 +17,20 @@ import (
 	"my.favorite/platformutility/exception"
 )
 
+const (
+	deleteBatchSize = 500
+	defaultPageSize = 100
+)
+
 type IObservabilityAccessor interface {
 	AppendProbes(probes []dataobject.TNegotiationProbe) error
-	SaveApproval(approval *dataobject.TApproval) error
-	ListProbes(turnID string, from, to int64) ([]*dataobject.TNegotiationProbe, error)
-	ListApprovals(turnID string, from, to int64) ([]*dataobject.TApproval, error)
-
-	// DeleteProbes 清理diagnostics的函数
+	CountProbes(turnID string, from, to int64) (int64, error)
+	ListProbes(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TNegotiationProbe, error)
 	DeleteProbes(beforeUnix int64) (int64, error)
+
+	SaveApproval(approval *dataobject.TApproval) error
+	CountApprovals(turnID string, from, to int64) (int64, error)
+	ListApprovals(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TApproval, error)
 	DeleteApprovals(beforeUnix int64) (int64, error)
 	CountPendingApprovals(beforeUnix int64) (int64, error)
 }
@@ -70,6 +77,7 @@ func (db *ObservabilityAccessor) SaveApproval(approval *dataobject.TApproval) er
 		Columns: []clause.Column{
 			{Name: "turn_id"}, {Name: "kind"}, {Name: "attempt"},
 			{Name: "tool"}, {Name: "rule"},
+			{Name: "path_digest"},
 		},
 		DoUpdates: clause.Assignments(map[string]any{
 			"neg_id":        gorm.Expr("excluded.neg_id"),
@@ -82,45 +90,71 @@ func (db *ObservabilityAccessor) SaveApproval(approval *dataobject.TApproval) er
 			"warning_count": gorm.Expr("excluded.warning_count"),
 			"sensitive":     gorm.Expr("excluded.sensitive"),
 			"reason":        gorm.Expr("excluded.reason"),
-			"repeat_count": gorm.Expr("CASE WHEN excluded.kind == ? THEN t_approval.repeat_count + 1 ELSE 1 END",
-				"tool_deny"),
+			//"path_digest":   gorm.Expr("CASE WHEN excluded.path_digest <> '' THEN excluded.path_digest ELSE t_approval.path_digest END"),
+			"path_masked":  gorm.Expr("CASE WHEN excluded.path_masked <> '' THEN excluded.path_masked ELSE t_approval.path_masked END"),
+			"repeat_count": gorm.Expr("CASE WHEN excluded.kind == ? THEN t_approval.repeat_count + 1 ELSE 1 END", "tool_deny"),
 		}),
 	}).Create(approval).Error
 }
 
-func (db *ObservabilityAccessor) ListProbes(turnID string, from, to int64) ([]*dataobject.TNegotiationProbe, error) {
+func (db *ObservabilityAccessor) CountProbes(turnID string, from, to int64) (int64, error) {
+	var n int64
+	err := db.gormDb.Model(&dataobject.TNegotiationProbe{}).
+		Where("turn_id = ? AND created_at > ? AND created_at <= ?", turnID, from, to).
+		Count(&n).Error
+
+	if err != nil {
+		return 0, exception2.DatabaseQueryErrEx2("observability accessor:count probes failed:%s", err.Error())
+	}
+
+	return n, nil
+}
+
+func (db *ObservabilityAccessor) ListProbes(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TNegotiationProbe, error) {
+	if limit <= 0 {
+		limit = defaultPageSize //
+	}
 	var rows []*dataobject.TNegotiationProbe
-	err := db.gormDb.Where("turn_id = ? AND created_at > ? AND created_at <= ?", turnID, from, to).Order("id ASC").Find(&rows).Error
+	err := db.gormDb.Where("turn_id = ? AND created_at > ? AND created_at <= ? AND id > ?", turnID, from, to, afterId).
+		Order("id ASC").
+		Limit(limit).
+		Find(&rows).Error
 
 	return rows, err
 }
 
-func (db *ObservabilityAccessor) ListApprovals(turnID string, from, to int64) ([]*dataobject.TApproval, error) {
+func (db *ObservabilityAccessor) CountApprovals(turnID string, from, to int64) (int64, error) {
+	var n int64
+	err := db.gormDb.Model(&dataobject.TApproval{}).
+		Where("turn_id = ? AND created_at > ? AND created_at <= ?", turnID, from, to).
+		Count(&n).Error
+
+	if err != nil {
+		return 0, exception2.DatabaseExecErrEx2("observability accessor:count approvals failed:%s", err.Error())
+	}
+
+	return n, nil
+}
+
+func (db *ObservabilityAccessor) ListApprovals(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TApproval, error) {
+	if limit <= 0 {
+		limit = defaultPageSize
+	}
 	var rows []*dataobject.TApproval
-	err := db.gormDb.Where("turn_id = ? AND created_at > ? AND created_at <= ?", turnID, from, to).Order("id ASC").Find(&rows).Error
+	err := db.gormDb.Where("turn_id = ? AND created_at > ? AND created_at <= ? AND id > ?", turnID, from, to, afterId).
+		Order("id ASC").
+		Limit(limit).
+		Find(&rows).Error
 
 	return rows, err
 }
 
 func (db *ObservabilityAccessor) DeleteProbes(beforeUnix int64) (int64, error) {
-	result := db.gormDb.Where("created_at < ?", beforeUnix).
-		Delete(&dataobject.TNegotiationProbe{})
-
-	if result.Error != nil {
-		return 0, exception2.DatabaseExecErrEx2("observability accessor: delete probes before %d ,error %s", beforeUnix, result.Error.Error())
-	}
-
-	return result.RowsAffected, nil
+	return db.batchDelete("t_negotiation_probe", beforeUnix)
 }
 
 func (db *ObservabilityAccessor) DeleteApprovals(beforeUnix int64) (int64, error) {
-	result := db.gormDb.Where("created_at < ?", beforeUnix).
-		Delete(&dataobject.TApproval{})
-	if result.Error != nil {
-		return 0, exception2.DatabaseExecErrEx2("observability accessor: delete approvals before %d ,error %s", beforeUnix, result.Error.Error())
-	}
-
-	return result.RowsAffected, nil
+	return db.batchDelete("t_approval", beforeUnix)
 }
 
 func (db *ObservabilityAccessor) CountPendingApprovals(beforeUnix int64) (int64, error) {
@@ -134,4 +168,29 @@ func (db *ObservabilityAccessor) CountPendingApprovals(beforeUnix int64) (int64,
 	}
 
 	return n, nil
+}
+
+// 分批删除
+func (db *ObservabilityAccessor) batchDelete(table string, beforeUnix int64) (int64, error) {
+	tableName := strings.TrimSpace(table)
+	if tableName == pCommon.BlankString {
+		return 0, exception2.DatabaseExecErrEx2("observability accessor: table name is blank")
+	}
+
+	var total int64
+	for {
+		sqlText := fmt.Sprintf(
+			"DELETE FROM %s WHERE id IN (SELECT id FROM %s WHERE created_at < ? LIMIT ?)", tableName, tableName)
+		result := db.gormDb.Exec(sqlText, beforeUnix, deleteBatchSize)
+		if result.Error != nil {
+			return total, exception2.DatabaseExecErrEx2("observability accessor: purge %s before %d, error=%s", tableName, beforeUnix, result.Error.Error())
+		}
+
+		total += result.RowsAffected
+		if result.RowsAffected < int64(deleteBatchSize) {
+			break
+		}
+	}
+
+	return total, nil
 }

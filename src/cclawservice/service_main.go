@@ -48,10 +48,12 @@ type ServiceMain struct {
 	configFileName string
 	configHelper   *config.ConfigurationHelper
 	serviceConfig  selfconfig.ServiceConfig // 服务本身的配置
+	privacyConfig  selfconfig.PrivacyConfig // 服务本身的隐私配置信息
 	storageConfig  config.DataStorageConfig // 服务所需的存储配置信息
 
 	//web服务
-	baseRouter *webbase.BaseRouter
+	baseRouter     *webbase.BaseRouter
+	observatorySvc *service.ObservabilityService
 
 	//数据读写相关，RDB,Redis等
 	database core.IBaseDatabase
@@ -107,6 +109,7 @@ func (m *ServiceMain) Init() error {
 
 	// 并发闸上限(ini [server],<=0 用默认):全局并发限制 + 流式并发限制
 	m.serviceConfig, _ = selfconfig.LoadServiceConfig(m.configHelper)
+	m.privacyConfig, _ = selfconfig.LoadPrivacyConfig(m.configHelper)
 	m.storageConfig, _ = config.LoadDataStorageConfig(m.configHelper)
 	m.concurrent = concurrency.GetConcurrentController(m.serviceConfig.Server.MaxChatConcurrency)
 
@@ -134,6 +137,13 @@ func (m *ServiceMain) Init() error {
 		return exception.WebServerErrEx("web router init failed")
 	}
 
+	// 6. 创建可观测性服务
+	m.observatorySvc, err = service.GetObservatoryService(m.database)
+	if err != nil {
+		logging.LogErrorF("failed to create observatory service,err:%s", err.Error())
+		return exception.WebServerErrEx2("failed to get observatory service,error:%s", err.Error())
+	}
+
 	m.setGlobalFilter()
 
 	v := m.setupApiFilters()
@@ -143,8 +153,9 @@ func (m *ServiceMain) Init() error {
 
 	m.setupSwaggerController()
 
-	observatory.RegisterObservatory(m.database, observatory.RedactConfig{Enabled: true, RedactDB: true, DryRun: false})
-	observatory.StartRetentionCleaner() // 启动diagnostic 清理daemon
+	observatory.RegisterObservatory(m.database, m.privacyConfig)
+	observatory.StartRetentionCleaner()                             // 启动diagnostic 清理daemon
+	service.GetExportService(m.observatorySvc).StartExportCleaner() // 导出任务/文件,24h TTL清理
 
 	return nil
 }
@@ -267,15 +278,14 @@ func (m *ServiceMain) SetupChatController() error {
 	}
 
 	// 注册metrics,diagnostic
-	observatorySvc, err := service.GetObservatoryService(m.database)
-	if err != nil {
-		logging.LogErrorF("failed to create observatory service,err:%s", err.Error())
-		return exception.WebServerErrEx2("failed to get observatory service,error:%s", err.Error())
-	}
-	observatoryController := selfController.GetObservabilityController(observatorySvc)
+	observatoryController := selfController.GetObservabilityController(m.observatorySvc)
 	observatoryUrlFuncMap := map[string]gin.HandlerFunc{
-		cCommon.RelativeDiagnosticUrl: observatoryController.Diagnostic,
-		cCommon.RelativeMetricsUrl:    observatoryController.Metric,
+		cCommon.RelativeDiagnosticUrl:             observatoryController.Diagnostic,
+		cCommon.RelativeDiagnosticTaskExportUrl:   observatoryController.DiagnosticExportStart,
+		cCommon.RelativeDiagnosticTaskStatusUrl:   observatoryController.DiagnosticExportStatus,
+		cCommon.RelativeDiagnosticTaskDownloadUrl: observatoryController.DiagnosticExportDownload,
+		cCommon.RelativeDiagnosticTaskCancelUrl:   observatoryController.DiagnosticExportCancel,
+		cCommon.RelativeMetricsUrl:                observatoryController.Metric,
 	}
 	err = m.baseRouter.SetupControllerEx(webbase.HttpMethodGet|webbase.HttpMethodPost, basic.APIGroupRequire, observatoryUrlFuncMap, interceptors)
 	if err != nil {

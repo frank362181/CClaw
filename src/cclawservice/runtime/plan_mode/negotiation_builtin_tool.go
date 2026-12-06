@@ -30,6 +30,13 @@ const (
 	IntentionToolStart = "intention_start" // 表态并提交参数
 )
 
+// ProbeExecution 探测执行结果
+type ProbeExecution struct {
+	Body    string
+	Outcome observatory.ProbeOutcome
+	Rule    string
+}
+
 // GetNegotiationTools 返回内置的协商执行工具schema
 func GetNegotiationTools(skillId string, spec bizCommon.INegotiationSpec, extraTools []llmproto.Tool, last bool) ([]llmproto.Tool, string) {
 	if last {
@@ -56,11 +63,11 @@ func GetNegotiationTools(skillId string, spec bizCommon.INegotiationSpec, extraT
 }
 
 // ExecProbe 执行内置的协商工具
-func ExecProbe(ctx context.Context, negID string, req NegotiationRequest, call llmproto.ToolCall) string {
+func ExecProbe(ctx context.Context, negID string, req NegotiationRequest, call llmproto.ToolCall) ProbeExecution {
 	toolName := strings.ToLower(strings.TrimSpace(call.Function.Name))
 
 	if IsIntentionStart(toolName) {
-		return `{"error":"intention_start must not be dispatched"}`
+		return ProbeExecution{Body: `{"error":"intention_start must not be dispatched"}`}
 	}
 
 	if ctx == nil || ctx.Err() != nil {
@@ -70,11 +77,11 @@ func ExecProbe(ctx context.Context, negID string, req NegotiationRequest, call l
 		}
 
 		logging.LogWarnF("plan probe: skipped, tool=%s, reason=%s", toolName, reason)
-		return `{"error":"probe skipped: ` + reason + `"}`
+		return ProbeExecution{Body: `{"error":"probe skipped: ` + reason + `"}`}
 	}
 
 	if req.SystemToolInvoker == nil {
-		return `{"error":"tool execution channel unavailable"}`
+		return ProbeExecution{Body: `{"error":"tool execution channel unavailable"}`}
 	}
 
 	start := pCommon.GetDatetimeUtilityInstance().GetNow()
@@ -85,6 +92,7 @@ func ExecProbe(ctx context.Context, negID string, req NegotiationRequest, call l
 	outcome := observatory.ProbeOutcomeOK
 	rule := pCommon.BlankString
 	outHead := body
+	payload := body // 回灌给模型的内容;失败时必须替换成可纠正的错误payload
 	if err != nil {
 		//return `{"error":` + pCommon.ReplaceStringWithReplacer(err.Error(), `\`, `\\`, `"`, `\"`, "\n", `\n`) + `}`
 		outcome = observatory.ProbeOutcomeError
@@ -94,9 +102,11 @@ func ExecProbe(ctx context.Context, negID string, req NegotiationRequest, call l
 			outcome = observatory.ProbeOutcomeDenied
 			rule = deniedErr.Rule // 例:read-outside-root
 		}
+		payload = probeErrorPayload(rule, err.Error(), req.SystemToolExtraFacts)
 	} else if strings.Contains(outHead, `"error"`) {
 		outcome = observatory.ProbeOutcomeError
 		rule = "tool_error_payload"
+		payload = probeErrorPayload(rule, outHead, req.SystemToolExtraFacts)
 	}
 
 	observatory.OnProbe(observatory.ProbeEvent{
@@ -120,11 +130,11 @@ func ExecProbe(ctx context.Context, negID string, req NegotiationRequest, call l
 
 	logging.LogInfoF("plan probe: turn=%s tool=%s args=%s elapsed=%d ms ok=%v out=%s",
 		req.TurnID, toolName,
-		pCommon.TruncateRunes(call.Function.Arguments, 200, cCommon.TruncatedMarker),
+		observatory.MaskLog(pCommon.TruncateRunes(call.Function.Arguments, 200, cCommon.TruncatedMarker)),
 		pCommon.MilliDiff(start), err == nil,
-		pCommon.TruncateRunes(body, 300, cCommon.TruncatedMarker))
+		observatory.MaskLog(pCommon.TruncateRunes(body, 300, cCommon.TruncatedMarker)))
 
-	return body
+	return ProbeExecution{Body: payload, Rule: rule, Outcome: outcome}
 }
 
 func getIntentionStartToolSchema(skillId string, spec bizCommon.INegotiationSpec) llmproto.Tool {
@@ -184,6 +194,37 @@ func getIntentionStartToolSchema(skillId string, spec bizCommon.INegotiationSpec
 			},
 		},
 	}
+}
+
+func probeErrorPayload(rule, message string, extraFact map[string]string) string {
+	materialsRoot := strings.TrimSpace(extraFact["materials_root"])
+
+	payload := map[string]any{
+		"error": message,
+		"rule":  rule,
+	}
+
+	switch rule {
+	case "read-outside-root", "invalid-path", "write-outside-root", "no-write-root":
+		payload["hint"] = "path必须位于materials_root之内"
+		if materialsRoot != pCommon.BlankString {
+			payload["materials_root"] = materialsRoot
+
+		}
+		payload["next"] = "用glob的path=materials_root(或其子目录)重新探测一次"
+	case "deny-path":
+		payload["hint"] = "该路径命中禁止访问的根,不要重试统一路径"
+		payload["next"] = "换一个允许的目录;若无可探测目录,直接用 " + IntentionToolStart + " 并decision=need_more_info"
+	default:
+		payload["next"] = "不要反复换参数试探;必要时调用 " + IntentionToolStart + " 并decision=need_more_info"
+	}
+
+	encoded, encodeErr := pCommon.MarshalJson(payload)
+	if encodeErr != nil {
+		return `{"error":"probe failed"}`
+	}
+
+	return encoded
 }
 
 // ================================ parse intention tool arguments==============================

@@ -8,6 +8,7 @@ package plan_mode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,11 +16,13 @@ import (
 	bizCommon "my.favorite/cclawservice/biz/common"
 	cCommon "my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/config"
+	"my.favorite/cclawservice/exception"
 	hCommon "my.favorite/cclawservice/harness/common"
 	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/cclawservice/harness/toolexecutor"
 	"my.favorite/cclawservice/model/dataobject"
 	"my.favorite/cclawservice/runtime/cost"
+	"my.favorite/platformutility/apperr"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/common/hash"
 	"my.favorite/platformutility/concurrency"
@@ -350,6 +353,14 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 				projectDir := decoded.Fields()["project_dir"]
 				materialsRoot := input.SystemToolExtraFacts["materials_root"]
 				if deniedPath, deniedErr := engine.checkReadPaths(input.NegSpec, decoded, input.Rules, input.WorkRoot); deniedErr != nil {
+					rule := "read-outside-root"
+					configFault := errors.Is(exception.ToolExecutionConfigKind, apperr.Of(deniedErr))
+					if configFault {
+						rule = "config-error"
+						logging.LogErrorF("plan mode: read roots misconfigured,turn=%s,dir=%s,error=%s",
+							input.TurnID, observatory.MaskPath(deniedPath), observatory.MaskLog(deniedErr.Error()))
+					}
+
 					observatory.OnDeny(observatory.DenyEvent{
 						NegID:     result.NegID,
 						Attempt:   attempt + 1,
@@ -357,17 +368,26 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 						SessionID: input.SessionID,
 						Stage:     observatory.StageNegotiation,
 						Tool:      "plan.path_guard",
-						Rule:      "read-outside-root",
+						Rule:      rule,
 						Sender:    input.Sender,
 						Decision:  observatory.ApprovalDecisionRejected,
 						Reason:    deniedErr.Error(),
+						Path:      deniedPath, // 被拒绝的路径
 						Sensitive: false,
 					})
-					feedback = "材料目录不可用:" + deniedErr.Error() + "\n请向用户确认目录,或改用可访问的路径。"
+					if configFault {
+						return NegotiationOutput{
+							NegID:   result.NegID,
+							End:     true,
+							Answer:  "服务端材料根配置异常,暂时无法确认材料目录。请联系管理员检查 toolRule.readRoots / materials_root配置。",
+							Attempt: attempt + 1,
+						}
+					}
+					feedback = "材料目录不可用,必须位于材料根内;请向用户确认目录,或改用可访问的路径。"
 					result.Reason = feedback
 					result.Decision = DecisionValidateFailed
 					engine.reportDecision(ctx, input, string(DecisionValidateFailed), attempt+1, result)
-					logging.LogWarnF("plan mode: path denied,path=%s,turn=%s,dir=%s,error=%s", deniedPath, input.TurnID, projectDir, deniedErr.Error())
+					logging.LogWarnF("plan mode: path denied,path=%s,turn=%s,dir=%s,error=%s", deniedPath, input.TurnID, projectDir, observatory.MaskLog(deniedErr.Error()))
 					continue
 				}
 
@@ -383,7 +403,7 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 				targets := MarkPrimaryTargetWithDefault(result.Targets, projectDir)
 
 				engine.reportDecision(ctx, input, string(DecisionProceed), attempt+1, result)
-				return NegotiationOutput{NegID: result.NegID, Ready: true, Spec: decoded, Targets: targets, Warnings: BuildTargetWarnings(targets, projectDir)}
+				return NegotiationOutput{NegID: result.NegID, Ready: true, Spec: decoded, Targets: targets, Warnings: BuildTargetWarnings(targets, projectDir), Attempt: attempt + 1}
 			}
 
 			// 此时参数不能满足要求
@@ -405,22 +425,23 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 				continue
 			}
 			engine.reportDecision(ctx, input, string(DecisionNeedMoreInfo), attempt+1, result)
-			return NegotiationOutput{NegID: result.NegID, End: true, Answer: NeedMoreInfoText(result)}
+			return NegotiationOutput{NegID: result.NegID, End: true, Answer: NeedMoreInfoText(result), Attempt: attempt + 1}
 		case DecisionNotApplicable:
 			engine.reportDecision(ctx, input, string(DecisionNotApplicable), attempt+1, result)
-			logging.LogInfoF("plan mode:not applicable,turn=%s,reason=%s", input.TurnID, result.Reason)
-			return NegotiationOutput{NegID: result.NegID} // 用户仅在问用法/概念：单轮聊天就能解决问题
+			logging.LogInfoF("plan mode:not applicable,turn=%s,reason=%s", input.TurnID, observatory.MaskLog(result.Reason))
+			return NegotiationOutput{NegID: result.NegID, Attempt: attempt + 1} // 用户仅在问用法/概念：单轮聊天就能解决问题
 		default:
 			engine.reportDecision(ctx, input, string(DecisionFailed), attempt+1, result)
-			logging.LogInfoF("plan mode:negotiate failed,turn=%s,reason=%s", input.TurnID, result.Reason)
+			logging.LogInfoF("plan mode:negotiate failed,turn=%s,reason=%s", input.TurnID, observatory.MaskLog(result.Reason))
 
 			if input.Sink != nil {
 				input.Sink.OnNotice(cCommon.ChatNoticeIncomplete, fmt.Sprintf("%s ( %s ) ", cCommon.ConstChatNoticeNegotiationStopped, result.Reason))
 			}
 			return NegotiationOutput{
-				NegID:  result.NegID,
-				End:    true,
-				Answer: "没生成执行计划:" + result.Reason + "。\n请补充材料目录的绝对路径（或债务人姓名），我再重试。",
+				NegID:   result.NegID,
+				End:     true,
+				Answer:  "没生成执行计划:" + result.Reason + "。\n请补充材料目录的绝对路径（或债务人姓名），我再重试。",
+				Attempt: attempt + 1,
 			}
 		}
 	}
@@ -429,7 +450,7 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 	result.Reason = feedback
 	result.Decision = DecisionValidateFailed
 	engine.reportDecision(ctx, input, string(DecisionValidateFailed), retry+1, result)
-	return NegotiationOutput{NegID: result.NegID, End: true, Answer: "材料信息不完整,暂时无法执行。\n" + feedback}
+	return NegotiationOutput{NegID: result.NegID, End: true, Answer: "材料信息不完整,暂时无法执行。\n" + feedback, Attempt: retry}
 }
 
 func (engine *PlanModeEngine) forceSpec(ctx context.Context, input NegotiationInput) NegotiationOutput {
@@ -446,12 +467,12 @@ func (engine *PlanModeEngine) forceSpec(ctx context.Context, input NegotiationIn
 			userText = strings.Join(issues, "\n")
 		}
 		input.Sink.OnNotice(cCommon.ChatNoticeError, "force模式参数不可用(请检查[negotiation.projectDir]配置项:\n)"+userText)
-		return NegotiationOutput{NegID: negResponse.NegID, End: true, Answer: "force模式参数不可用(请检查[negotiation.projectDir]配置项):\n" + userText}
+		return NegotiationOutput{NegID: negResponse.NegID, End: true, Answer: "force模式参数不可用(请检查[negotiation.projectDir]配置项):\n" + userText, Attempt: 0}
 	}
 
 	negResponse = NegotiationResponse{NegID: pCommon.GenerateUUID(), Decision: DecisionProceed}
 	engine.reportDecision(ctx, input, string(DecisionProceed), 0, negResponse)
-	return NegotiationOutput{NegID: negResponse.NegID, Ready: true, Spec: candidate}
+	return NegotiationOutput{NegID: negResponse.NegID, Ready: true, Spec: candidate, Attempt: 0}
 }
 
 func (engine *PlanModeEngine) reportDecision(ctx context.Context, input NegotiationInput, decision string, attempt int, result NegotiationResponse) {

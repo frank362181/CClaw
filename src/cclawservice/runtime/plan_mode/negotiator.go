@@ -169,7 +169,7 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 					// 参数坏了：当成一次失败的探测,回填错误信息让模型重试
 					logging.LogWarnF("plan negotiate:invalid %s args,turn=%s,round=%d,error=%s,raw=%s",
 						IntentionToolStart, req.TurnID, round, err.Error(),
-						pCommon.TruncateRunes(call.Function.Arguments, 512, cCommon.TruncatedMarker))
+						observatory.MaskLog(pCommon.TruncateRunes(call.Function.Arguments, 512, cCommon.TruncatedMarker)))
 					messages = append(messages, chatCommon.BuildToolMessage(call.ID, err.Error()))
 					continue
 				}
@@ -212,10 +212,25 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 			probeReq.Seq = toolSeq
 			probeReq.Round = round
 			probeCtx, probeCancel := context.WithTimeout(totalCtx, minProbeTimeout)
-			body := ExecProbe(probeCtx, negotiationResponse.NegID, probeReq, call)
+			probeResult := ExecProbe(probeCtx, negotiationResponse.NegID, probeReq, call)
 			probeCancel()
 
-			messages = append(messages, chatCommon.BuildToolMessage(call.ID, pCommon.TruncateRunes(body, 4000, cCommon.TruncatedMarker)))
+			messages = append(messages, chatCommon.BuildToolMessage(call.ID, pCommon.TruncateRunes(probeResult.Body, 4000, cCommon.TruncatedMarker)))
+
+			// 探测被拒绝时补一条"纠正指令"
+			if probeResult.Outcome == observatory.ProbeOutcomeDenied && round < maxRounds {
+				materialsRoot := strings.TrimSpace(req.SystemToolExtraFacts["materials_root"])
+
+				var correctionBuilder strings.Builder
+				correctionBuilder.WriteString("上一次探测被策略拒绝(rule=" + probeResult.Rule + ")。")
+				if materialsRoot != pCommon.BlankString {
+					correctionBuilder.WriteString("允许探测的根是materials_root=" + materialsRoot + ";")
+				}
+				correctionBuilder.WriteString("调用 glob 的 path=materials_root(或其子目录)重新探测一次;")
+				correctionBuilder.WriteString("若确实无法探测,请直接调用 " + IntentionToolStart + " 并 decision=need_more_info，在 missing 中说明缺少哪些材料。")
+
+				messages = append(messages, chatCommon.BuildUserMessage(correctionBuilder.String()))
+			}
 		}
 	}
 
@@ -250,106 +265,3 @@ func (n *IntentionNegotiator) onFinished(result NegotiationResponse, rounds int,
 
 	return result
 }
-
-/***
-start := pCommon.GetDatetimeUtilityInstance().GetNow()
-	timeout := req.Timeout
-	if timeout <= 0 {
-		timeout = time.Duration(n.config.Negotiation.ArgTimeout) * time.Second
-	}
-
-	maxRounds := req.MaxRounds
-	if maxRounds <= 0 {
-		maxRounds = n.config.Negotiation.Rounds
-	}
-	if maxRounds < 1 {
-		maxRounds = 1
-	}
-
-	// 总预算 + 每轮预算:原来所有轮次共用 20 seconds
-	// 可能一次LLM慢响应会将整个协商过程拖死,分轮限时
-	totalCtx, cancelTotal := context.WithTimeout(ctx, timeout)
-	defer cancelTotal()
-
-	preRound := timeout / time.Duration(maxRounds)
-	if preRound < minRoundTimeout {
-		preRound = minRoundTimeout
-	}
-
-	messages := chatCommon.BuildSimpleChatMessage(BuildIntentionSystemPrompt(req), BuildUserPrompt(req))
-	negotiationResult := NegotiationResult{Decision: DecisionFailed}
-	toolCalls := 0
-	for round := 1; round <= maxRounds; round++ {
-		if err := totalCtx.Err(); err != nil {
-			negotiationResult.Reason = "negotiate canceled:" + err.Error()
-			return n.onFinished(negotiationResult, round-1, toolCalls, start), nil
-		}
-
-		roundCtx, cancelRound := context.WithTimeout(totalCtx, preRound)
-		last := round == maxRounds
-		tools, choice := GetNegotiationTools(req.SkillId, req.NegSpec, req.SystemTools, last)
-		reply, err := n.transport.Complete(roundCtx, common.Provider{Llm: req.Provider}, llmproto.LlmRequest{
-			Messages:        messages,
-			Tools:           tools,
-			ToolChoice:      choice,
-			Streamed:        false,
-			MaxTokens:       1024,
-			DisableThinking: true, // 判定任务不需要思考链:省token、降延迟、必考与tool_choice的互斥
-		})
-		cancelRound() // 协商结束,取消协商的超时
-
-		if err != nil {
-			if totalCtx.Err() == nil && round < maxRounds {
-				// 本轮超时,但总时间还没超时,留给下一轮
-				logging.LogWarnF("plan negotiation: round %d timeout,retry with terminal tool only,turn:%s", round, req.Question)
-				continue
-			}
-			negotiationResult.Reason = "negotiate upcall failed:" + err.Error()
-			return n.onFinished(negotiationResult, round, toolCalls, start), nil
-		}
-
-		if len(reply.ToolCalls) == 0 {
-			// 模型文本回答:不接受,推它一次;最后一轮仍不表态就判定失败
-			if last {
-				negotiationResult.Reason = "model did not call " + IntentionToolStart
-				return n.onFinished(negotiationResult, round, toolCalls, start), nil
-			}
-
-			messages = append(messages,
-				chatCommon.BuildSimpleAssistantMessage(reply.Content),
-				chatCommon.BuildUserMessage(fmt.Sprintf("不要用文本回答。请用%s明确表态。", IntentionToolStart)))
-			continue
-		}
-
-		messages = append(messages, chatCommon.BuildAssistantMessage(reply.Content, reply.ToolCalls))
-
-		for _, call := range reply.ToolCalls {
-			toolCalls++
-			if call.Function.Name == IntentionToolStart {
-				parsed, err := ParseNegotiationStartArg(call.Function.Arguments, req.NegSpec)
-				if err != nil {
-					//参数坏了:当成一次失败的探测,回灌错误让模型重试
-					logging.LogWarnF("plan negotiate:invalid %s args,skill=%s,round=%d,error=%s,raw=%s",
-						IntentionToolStart, req.SkillId, round, err.Error(), pCommon.TruncateRunes(call.Function.Arguments, 512, cCommon.TruncatedMarker))
-					messages = append(messages, chatCommon.BuildToolMessage(call.ID, err.Error()))
-					continue
-				}
-
-				parsed.Rounds = round
-				parsed.ToolCalls = toolCalls
-
-				return n.onFinished(parsed, round, toolCalls, start), nil
-			}
-
-			// 调用超时
-			probeCtx, cancelProbe := context.WithTimeout(totalCtx, minProbeTimeout)
-			body := ExecProbe(probeCtx, req, call)
-			cancelProbe() // 工具调用超时结束
-
-			messages = append(messages, chatCommon.BuildToolMessage(call.ID, pCommon.TruncateRunes(body, 4000, cCommon.TruncatedMarker)))
-		}
-	}
-
-	negotiationResult.Reason = "negotiate rounds exhausted"
-	return n.onFinished(negotiationResult, maxRounds, toolCalls, start), nil
-***/

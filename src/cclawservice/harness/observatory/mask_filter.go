@@ -5,24 +5,21 @@
 package observatory
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
 
+	"my.favorite/cclawservice/config"
 	"my.favorite/cclawservice/harness/observatory/metrics"
 	pCommon "my.favorite/platformutility/common"
 )
 
-type RedactConfig struct {
-	Enabled       bool
-	RedactDB      bool
-	DryRun        bool
-	WhitePatterns []string // 白名单正则表达式:命中则不脱敏
-}
+const preservePlaceHolder = "\x00RSV"
 
 type MaskRedactor struct {
 	lock   sync.RWMutex
-	config RedactConfig
+	config config.PrivacyConfig
 
 	allow []*regexp.Regexp
 }
@@ -30,7 +27,7 @@ type MaskRedactor struct {
 var maskPathPattern = regexp.MustCompile(`(?:[A-Za-z]:)?(?:/[^\s,，。;；:：()（）"']+)+`)
 
 // NewMaskRedactor 不同场景需要不同的实例
-func NewMaskRedactor(config RedactConfig) *MaskRedactor {
+func NewMaskRedactor(config config.PrivacyConfig) *MaskRedactor {
 	masker := &MaskRedactor{config: config}
 	masker.allow = make([]*regexp.Regexp, 0, len(config.WhitePatterns))
 	for _, expr := range config.WhitePatterns {
@@ -89,6 +86,7 @@ func (m *MaskRedactor) MaskPath(path string) string {
 func (m *MaskRedactor) MaskForDB(text string) string {
 	m.lock.RLock()
 	enabled, redactDB, dryRun, allow := m.config.Enabled, m.config.RedactDB, m.config.DryRun, m.allow
+	preserveTokens := m.config.PreserveTokens
 	m.lock.RUnlock()
 
 	text = strings.TrimSpace(text)
@@ -108,10 +106,74 @@ func (m *MaskRedactor) MaskForDB(text string) string {
 		return text
 	}
 
+	working, saved := preserve(text, preserveTokens)
+
+	out := pCommon.MaskText(working)
+	if out == pCommon.BlankString {
+		out = working
+	}
+
+	out = maskPathPattern.ReplaceAllStringFunc(out, pCommon.MaskPath)
+	out = restorePreserved(out, saved)
+
+	if out != text {
+		// 实际改写了内容:与 log 出口共用 applied指标,靠outlet区别
+		metrics.GetMetricsRepo().
+			Counter("obs_redact_applied_total", metrics.Labels{"outlet": "db"}).Inc()
+	}
+
+	return out
+}
+
+func (m *MaskRedactor) MaskLog(text string) string {
+	m.lock.RLock()
+	enabled, dryRun, allow := m.config.Enabled, m.config.DryRun, m.allow
+	m.lock.RUnlock()
+
+	text = strings.TrimSpace(text)
+	if !enabled || dryRun || len(text) == 0 {
+		return text
+	}
+
+	for _, pattern := range allow {
+		if pattern.MatchString(text) {
+			return text
+		}
+	}
+
 	out := pCommon.MaskText(text)
 	if out == pCommon.BlankString {
 		out = text
 	}
 
-	return maskPathPattern.ReplaceAllStringFunc(out, pCommon.MaskPath)
+	out = maskPathPattern.ReplaceAllStringFunc(out, pCommon.MaskPath)
+	if out != text {
+		metrics.GetMetricsRepo().Counter("obs_redact_applied_total", metrics.Labels{"outlet": "log"}).Inc()
+	}
+
+	return out
+}
+
+// 将可信的token换成占位符,避免被路径/敏感词规则改写
+func preserve(text string, tokens []string) (string, []string) {
+	saved := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		token = strings.TrimSpace(token)
+		if token == pCommon.BlankString || !strings.Contains(text, token) {
+			continue
+		}
+
+		text = strings.ReplaceAll(text, token, fmt.Sprintf("%s%d%s", preservePlaceHolder, len(saved), preservePlaceHolder))
+		saved = append(saved, token)
+	}
+
+	return text, saved
+}
+
+func restorePreserved(text string, saved []string) string {
+	for idx, token := range saved {
+		text = strings.ReplaceAll(text, fmt.Sprintf("%s%d%s", preservePlaceHolder, idx, preservePlaceHolder), token)
+	}
+
+	return text
 }

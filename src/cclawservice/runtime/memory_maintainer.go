@@ -70,7 +70,7 @@ func summarizer(provider chatCommon.Provider, transport chatCommon.ITransportCli
 		// 输出额度按**窗口**收口
 		maxTokens := security.CalcTurnOutputTokens(int(provider.ContextWindow()), hCommon.SummaryMaxTokens, sysPrompt, userPrompt)
 		if maxTokens <= 0 {
-			return pCommon.BlankString, myException.RuntimeClientKind.Newf("maintenance calls does not fit the context window,window=%d", provider.ContextWindow())
+			return pCommon.BlankString, myException.RuntimeKind.Newf("maintenance calls does not fit the context window,window=%d", provider.ContextWindow())
 		}
 
 		llmReply, err := transport.SimpleComplete(ctx, provider.Llm, sysPrompt, userPrompt, provider.Llm.MaxTokens)
@@ -79,7 +79,7 @@ func summarizer(provider chatCommon.Provider, transport chatCommon.ITransportCli
 		}
 
 		if llmReply.FinishReason == llmproto.FinishReasonLength {
-			return pCommon.BlankString, myException.RuntimeClientKind.Newf("summarizer output was truncated by max_tokens (finish_reason=length)")
+			return pCommon.BlankString, myException.RuntimeKind.Newf("summarizer output was truncated by max_tokens (finish_reason=length)")
 		}
 
 		return llmReply.Content, nil

@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"my.favorite/cclawservice/harness/observatory"
+	"my.favorite/cclawservice/harness/observatory/metrics"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -49,7 +50,7 @@ func (e *executorCore) executeOne(ctx context.Context, env ToolEnv, invocation T
 	}()
 
 	ledgerIdx = ledger.Start(oc.Name, oc.CallAt)
-	
+
 	// 规则检查
 	permission := env.AdmitRule(invocation)
 	if !permission.Allow {
@@ -66,7 +67,8 @@ func (e *executorCore) executeOne(ctx context.Context, env ToolEnv, invocation T
 			Rule:      permission.Rule,
 			Decision:  observatory.ApprovalDecisionRejected,
 			Reason:    permission.Reason,
-			Sensitive: permission.Sensitive, // 命中 denyRoots 即敏感拒绝
+			Path:      permission.TargetPath, // 被审计的绝对路径
+			Sensitive: permission.Sensitive,  // 命中 denyRoots 即敏感拒绝
 		})
 		oc.Reason = permission.Error(oc.Name)
 		return oc // 不执行,保持原样,便于复盘
@@ -99,7 +101,7 @@ func (e *executorCore) executeOne(ctx context.Context, env ToolEnv, invocation T
 		"tool":   oc.Name,
 		"result": result,
 	})
-	observatory.OnHistogram("tool_ms", map[string]any{
+	observatory.OnHistogram(metrics.MetricToolMs, map[string]any{
 		"stage":    stage,
 		"tool":     oc.Name,
 		"ElapseMs": float64(oc.ElapseMs),

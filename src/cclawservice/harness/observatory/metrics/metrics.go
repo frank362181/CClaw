@@ -1,9 +1,14 @@
 /**
 * 指标内核: Counter / Gauge / Histogram + OpenMetrics
+*
 * 设计:
 * - 不引入Prometheus/client_golang,避免 5 个指标增加依赖
 * - 标签值必须白名单化,turn_id/路径一律不进标签
 * - 渲染是无锁快照,拉取频率低(GET /metrics),开销可忽略
+* - Metrics设计构成: 度量项 -> 维度/标签(Label) -> 观测值
+*   - 度量项:回答测的是什么
+*	- 纬度/标签:回答按什么切分
+* 	- 观测值: 是多少
 *
 **/
 
@@ -23,23 +28,31 @@ import (
 const labelSeparator = "\x1f" // 内部 key 分隔符,避免与标签值冲突
 
 // 延迟直方图桶(毫秒)
-var latencyBuckets = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000}
+var (
+	bucketFastMs   = []float64{1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000}                                    // TTFT / 工具调用 耗时的bucket
+	latencyBuckets = []float64{25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000, 300000, 600000} // 回合 / 协商
+	bucketSizeRows = []float64{1, 2, 4, 8, 16, 32, 64}                                                               // sink 批量 / 导出行
+)
 
-type Labels map[string]string
+var bucketProfiles = map[string][]float64{
+	MetricLLMTTFSMs:           bucketFastMs,   // 首字节的bucket
+	MetricToolMs:              bucketFastMs,   // 工具调用的bucket
+	MetricDiagnosticSinkBatch: bucketSizeRows, //批量行数的bucket
+}
 
 type CounterSeries struct {
 	value atomic.Int64
-
-	cost atomic.Int64 // 用来表示成本
 }
 
 type HistogramSeries struct {
-	counts []atomic.Int64
-	sum    atomic.Int64
-	count  atomic.Int64
+	buckets      []float64      // 本系列实际使用的桶
+	bucketCounts []atomic.Int64 // 每个同的累积样本数
+	sampleSum    atomic.Int64   // 所有观测值的总和
+	sampleCount  atomic.Int64   // 观测样本总个数
 }
 
-type Indicators struct {
+// Metrics 构成:度量项->标签(label)->观测
+type Metrics struct {
 	lock sync.RWMutex
 
 	counters   map[string]map[string]*CounterSeries // name -> labelKey -> series
@@ -47,19 +60,19 @@ type Indicators struct {
 	helps      map[string]string
 }
 
-var defaultIndicators = pCommon.GetSingleton(func() *Indicators {
-	return &Indicators{
+var defaultIndicators = pCommon.GetSingleton(func() *Metrics {
+	return &Metrics{
 		counters:   make(map[string]map[string]*CounterSeries),
 		histograms: make(map[string]map[string]*HistogramSeries),
 		helps:      make(map[string]string),
 	}
 }).Instance()
 
-func GetMetricsRepo() *Indicators {
+func GetMetricsRepo() *Metrics {
 	return defaultIndicators
 }
 
-func (repo *Indicators) Counter(name string, labels Labels) *CounterSeries {
+func (repo *Metrics) Counter(name string, labels Labels) *CounterSeries {
 	key, _ := canonicalKey(labels)
 	repo.lock.RLock()
 	series := repo.counters[name][key]
@@ -87,34 +100,39 @@ func (repo *Indicators) Counter(name string, labels Labels) *CounterSeries {
 	return series
 }
 
-func (repo *Indicators) Histogram(name string, labels Labels) *HistogramSeries {
-	key, _ := canonicalKey(labels)
-
+func (repo *Metrics) Histogram(name string, labels Labels) *HistogramSeries {
 	repo.lock.RLock()
-	series := repo.histograms[name][key]
-	repo.lock.RUnlock()
-
-	if series != nil {
+	labelKey, _ := canonicalKey(labels)
+	if series, ok := repo.histograms[name][labelKey]; ok {
+		repo.lock.RUnlock()
 		return series
 	}
+	repo.lock.RUnlock()
 
 	repo.lock.Lock()
 	defer repo.lock.Unlock()
 
 	if repo.histograms[name] == nil {
-		repo.histograms[name] = make(map[string]*HistogramSeries)
+		repo.histograms[name] = make(map[string]*HistogramSeries, 8)
+	}
+	if series := repo.histograms[name][labelKey]; series != nil {
+		return series
 	}
 
-	if series = repo.histograms[name][key]; series == nil {
-		series = &HistogramSeries{counts: make([]atomic.Int64, len(latencyBuckets))}
-		repo.histograms[name][key] = series
+	bucket, ok := bucketProfiles[name]
+	if !ok {
+		bucket = latencyBuckets
 	}
-
+	series := &HistogramSeries{
+		buckets:      bucket,
+		bucketCounts: make([]atomic.Int64, len(bucket)),
+	}
+	repo.histograms[name][labelKey] = series
 	return series
 }
 
 // Render 输出 OpenMetrics(text)文本
-func (repo *Indicators) Render() string {
+func (repo *Metrics) Render() string {
 	repo.lock.RLock()
 	defer repo.lock.RUnlock()
 
@@ -139,13 +157,17 @@ func (repo *Indicators) Render() string {
 	for _, name := range histogramNames {
 		_, _ = fmt.Fprintf(&builder, "# TYPE %s histogram\n", name)
 		for key, series := range repo.histograms[name] {
-			for i, b := range latencyBuckets {
-				_, _ = fmt.Fprintf(&builder, "%s_bucket%s %d\n", name, renderLabelsWithLE(key, b), series.counts[i].Load())
+			if series == nil {
+				continue
 			}
 
-			_, _ = fmt.Fprintf(&builder, "%s_bucket%s %d\n", name, renderLabelsWithLE(key, math.Inf(1)), series.count.Load())
-			_, _ = fmt.Fprintf(&builder, "%s_sum%s %d\n", name, renderLabels(key), series.sum.Load())
-			_, _ = fmt.Fprintf(&builder, "%s_count%s %d\n", name, renderLabels(key), series.count.Load())
+			for i, b := range series.buckets {
+				_, _ = fmt.Fprintf(&builder, "%s_bucket%s %d\n", name, renderLabelsWithLE(key, b), series.bucketCounts[i].Load())
+			}
+
+			_, _ = fmt.Fprintf(&builder, "%s_bucket%s %d\n", name, renderLabelsWithLE(key, math.Inf(1)), series.sampleCount.Load())
+			_, _ = fmt.Fprintf(&builder, "%s_sum%s %d\n", name, renderLabels(key), series.sampleSum.Load())
+			_, _ = fmt.Fprintf(&builder, "%s_count%s %d\n", name, renderLabels(key), series.sampleCount.Load())
 		}
 	}
 
@@ -153,7 +175,7 @@ func (repo *Indicators) Render() string {
 }
 
 // Snapshot 返回快照
-func (repo *Indicators) Snapshot() map[string]float64 {
+func (repo *Metrics) Snapshot() map[string]float64 {
 	repo.lock.RLock()
 	defer repo.lock.RUnlock()
 
@@ -175,8 +197,8 @@ func (repo *Indicators) Snapshot() map[string]float64 {
 
 	for name, histogramMap := range repo.histograms {
 		for key, series := range histogramMap {
-			snapshot[name+"_count"+renderLabels(key)] = float64(series.count.Load())
-			snapshot[name+"_sum"+renderLabels(key)] = float64(series.sum.Load())
+			snapshot[name+"_count"+renderLabels(key)] = float64(series.sampleCount.Load())
+			snapshot[name+"_sum"+renderLabels(key)] = float64(series.sampleSum.Load())
 		}
 	}
 
@@ -186,24 +208,24 @@ func (repo *Indicators) Snapshot() map[string]float64 {
 func (c *CounterSeries) Inc()            { c.value.Add(1) }
 func (c *CounterSeries) Add(delta int64) { c.value.Add(delta) }
 func (c *CounterSeries) AddFloat(delta float64) {
-	tmpCost, err := pCommon.Float64ToInt64(delta)
+	tmpValue, err := pCommon.Float64ToInt64(delta)
 	if err != nil {
 		return
 	}
 
-	c.cost.Add(tmpCost)
+	c.value.Add(tmpValue)
 }
 
 func (h *HistogramSeries) Observe(v float64) {
 	ms := int64(v)
-	for i, b := range latencyBuckets {
+	for i, b := range h.buckets {
 		if float64(ms) <= b {
-			h.counts[i].Add(1)
+			h.bucketCounts[i].Add(1) // 桶的样本数+1
 		}
 	}
 
-	h.sum.Add(ms)
-	h.count.Add(1)
+	h.sampleSum.Add(ms)  // 所有观测值的总和
+	h.sampleCount.Add(1) // 观测的样本数
 }
 
 func canonicalKey(labels Labels) (string, string) {

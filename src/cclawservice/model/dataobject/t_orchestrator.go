@@ -14,6 +14,7 @@ type TPlan struct {
 	Id            int64  `gorm:"column:id;primaryKey" json:"Id"`
 	NegID         string `gorm:"column:neg_id;uniqueIndex" json:"neg_id"`
 	TurnId        string `gorm:"column:turn_id" json:"TurnId"`
+	Attempt       int    `gorm:"column:attempt" json:"attempt"`
 	SessionId     string `gorm:"column:session_id" json:"SessionId"`
 	SkillId       string `gorm:"column:skill_id" json:"SkillId"`
 	SpecJson      string `gorm:"column:spec_json" json:"SpecJson"`       // ReportSpec 快照

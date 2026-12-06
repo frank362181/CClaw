@@ -157,7 +157,7 @@ func (c ToolConfigRules) admitPath(env ToolEnv, spec ToolSpec, input map[string]
 
 	// deny-path -- 最高优先级,任何工具、模式都不例外
 	if hit, pattern := matchDenyRoot(resolved, c.DenyRoots); hit {
-		permission := denyRule("deny-path", "路径命中规则:%s", pattern)
+		permission := denyRule("deny-path", "路径命中禁止访问的根(规则:%s)", pattern)
 		permission.TargetPath = resolved[0] // 本轮首个被检查的路径
 		permission.Sensitive = true
 		return permission

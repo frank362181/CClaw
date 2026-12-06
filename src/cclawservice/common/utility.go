@@ -148,9 +148,9 @@ func NewCompactId(prefix string) string {
 	return NormalizeCompactId(prefix + pCommon.GenerateUUID())
 }
 
-func NormalizeLocalTime(from, to int64, loc *time.Location) (int64, int64, error) {
-	if loc == nil {
-		loc = time.UTC
+func NormalizeLocalTime(from, to int64, defaultSeconds int64) (int64, int64, error) {
+	if defaultSeconds <= 0 {
+		defaultSeconds = 24 * 60 * 60 * 1 // 默认是一天的提前时间
 	}
 
 	now := time.Now().Unix()
@@ -159,10 +159,7 @@ func NormalizeLocalTime(from, to int64, loc *time.Location) (int64, int64, error
 	}
 
 	if from <= 0 {
-		// 往前取一天的开始日期
-		fromStartDay := time.Now().In(loc)
-		fromStart := time.Date(fromStartDay.Year(), fromStartDay.Month(), fromStartDay.Day(), 0, 0, 0, 0, loc)
-		from = fromStart.Add(-24 * time.Hour).Unix()
+		from = to - defaultSeconds // 默认往前提前一天,最大 48 小时
 	}
 
 	if from >= to {

@@ -54,7 +54,7 @@ func TestErrorCodeContract(t *testing.T) {
 		// database 域:3401
 		{"database.query", DatabaseQueryKind, wantDatabaseBase + 1, http.StatusInternalServerError},
 		// harness 调用侧:4501(runtime_client)/4502(permission_denied)
-		{"harness.runtime_client", RuntimeClientKind, wantHarnessBase + 1, http.StatusInternalServerError},
+		{"harness.runtime_client", RuntimeKind, wantHarnessBase + 1, http.StatusInternalServerError},
 		{"harness.permission_denied", PermissionDeniedKind, wantHarnessBase + 2, http.StatusOK},
 		// agent 域:4001..4004(业务失败沿用 200 + 业务码的既有约定)
 		{"agent.parameter", AgentParameterKind, wantAgentBase + 1, http.StatusOK},
@@ -124,7 +124,7 @@ func TestLegacyWrapperStillWorks(t *testing.T) {
 		{"login.user_password_unmatch", UserPasswordUnmatchErr, UserPasswordUnmatchKind, func(s string) error { return UserPasswordUnmatchEx(s) }},
 		{"login.invalid_token", TokenInvalidErr, InvalidTokenKind, func(s string) error { return TokenInvalidErrEx(s) }},
 		{"database.query", DatabaseQueryErr, DatabaseQueryKind, func(s string) error { return DatabaseQueryErrEx(s) }},
-		{"harness.runtime_client", RuntimeClientErr, RuntimeClientKind, func(s string) error { return RuntimeClientKind.New(s) }},
+		{"harness.runtime_client", RuntimeErr, RuntimeKind, func(s string) error { return RuntimeKind.New(s) }},
 	}
 
 	for _, c := range cases {

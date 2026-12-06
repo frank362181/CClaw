@@ -124,6 +124,8 @@ type Plan struct {
 
 	Conditional int `json:"conditional"` // 条件模版
 
+	Attempt int `json:"attempts"` // 计划来自第几次协商
+
 	cost.PlanPayload
 }
 

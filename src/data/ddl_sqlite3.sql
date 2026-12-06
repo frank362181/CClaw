@@ -418,6 +418,8 @@ CREATE TABLE IF NOT EXISTS t_approval (
     warning_count INTEGER NOT NULL DEFAULT 0,
     repeat_count INTEGER NOT NULL DEFAULT 0, -- 表示多次审批
     reason VARCHAR(400),
+    path_digest VARCHAR(64),
+    path_masked VARCHAR(512),
     created_at INTEGER NOT NULL
     );
 
@@ -426,6 +428,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_t_approval_turn
     ON t_approval(turn_id, kind, attempt, tool, rule);
 CREATE INDEX IF NOT EXISTS idx_t_approval_session ON t_approval(session_id);
 CREATE INDEX IF NOT EXISTS idx_t_approval_time ON t_approval(created_at);
+CREATE INDEX IF NOT EXISTS idx_t_approval_path ON t_approval(path_digest);
+CREATE INDEX IF NOT EXISTS idx_t_approval_time     ON t_approval(created_at);
+CREATE INDEX IF NOT EXISTS idx_t_approval_decision ON t_approval(decision, created_at);
 
 -- A9/A10:长度口径
 -- t_negotiation_probe: args_digest VARCHAR(64), out_digest VARCHAR(64), out_head VARCHAR(512)

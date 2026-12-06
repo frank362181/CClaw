@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"my.favorite/cclawservice/common/llmproto"
+	"my.favorite/cclawservice/config"
 	"my.favorite/cclawservice/harness/observatory/metrics"
 	"my.favorite/cclawservice/model/dataobject"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/database/core"
+	"my.favorite/platformutility/logging"
 )
 
 // Observatory 可观测性的统一结构体
@@ -42,7 +44,7 @@ var observatoryInstance = pCommon.GetSingleton(func() *Observatory {
 	return observer
 }).Instance()
 
-func RegisterObservatory(db core.IBaseDatabase, cfg RedactConfig) {
+func RegisterObservatory(db core.IBaseDatabase, cfg config.PrivacyConfig) {
 	observatoryInstance.interactiveObserver = getInteractiveObserver(db, cfg)
 }
 
@@ -161,7 +163,7 @@ func OnLlmTiming(ctx context.Context, llm dataobject.TLlm, stream bool, lastToke
 		"stream":   strconv.FormatBool(stream),
 		"result":   result,
 	}).Inc()
-	metricsRepo.Histogram("llm_ttfs_ms", metrics.Labels{
+	metricsRepo.Histogram(metrics.MetricLLMTTFSMs, metrics.Labels{
 		"provider": llm.ProviderId,
 	}).Observe(float64(timing.TtftMs))
 	metricsRepo.Histogram("llm_total_ms", metrics.Labels{
@@ -226,6 +228,8 @@ func MaskPath(path string) string {
 	return observatoryInstance.interactiveObserver.maskPath(path)
 }
 
+func MaskLog(log string) string { return observatoryInstance.interactiveObserver.maskLog(log) }
+
 func OnCounter(name string, labels map[string]any) {
 	observatoryInstance.interactiveObserver.counter(name, labels)
 }
@@ -234,7 +238,15 @@ func OnHistogram(name string, labels map[string]any) {
 	observatoryInstance.interactiveObserver.histogram(name, labels)
 }
 
-func MetricsText() string { return metrics.GetMetricsRepo().Render() }
+func MetricsText() (text string) {
+	defer func() {
+		if r := recover(); r != nil {
+			logging.LogErrorF("observability: metrics render panic: %v", r)
+			text = "# metrics render panic, see server log\n"
+		}
+	}()
+	return metrics.GetMetricsRepo().Render()
+}
 
 func MetricsSnapshot() map[string]float64 { return metrics.GetMetricsRepo().Snapshot() }
 

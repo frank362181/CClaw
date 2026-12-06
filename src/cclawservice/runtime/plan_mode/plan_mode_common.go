@@ -55,6 +55,8 @@ type NegotiationOutput struct {
 	// 多目标明细
 	Targets  []NegotiationTarget
 	Warnings []string
+
+	Attempt int // 协商的轮次
 }
 
 // NegotiationRequest 协商请求

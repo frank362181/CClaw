@@ -91,7 +91,7 @@ func TestIsLoginKind(t *testing.T) {
 		ChatLLMKind,
 		AgentParameterKind,
 		DatabaseQueryKind,
-		RuntimeClientKind,
+		RuntimeKind,
 	}
 	for _, kind := range otherKinds {
 		if IsLoginKind(kind) {

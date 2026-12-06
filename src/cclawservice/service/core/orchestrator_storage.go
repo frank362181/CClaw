@@ -188,6 +188,7 @@ func (o *OrchestratorStorage) SavePlan(ctx context.Context, negID, turnID, sessi
 	return o.accessor.SavePlan(&dataobject.TPlan{
 		NegID:         negID,
 		TurnId:        turnID,
+		Attempt:       plan.Attempt,
 		SessionId:     sessionID,
 		SkillId:       plan.SkillID,
 		SpecJson:      string(specJson),

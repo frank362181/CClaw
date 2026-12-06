@@ -83,7 +83,7 @@ func (s *diagnosticSink) enqueue(v dataobject.TNegotiationProbe) bool {
 	default:
 		n := s.dropped.Add(1)
 		metrics.GetMetricsRepo().
-			Counter("diagnostic_dropped_total", metrics.Labels{"kind": "probe"}).
+			Counter("obs_dropped_total", metrics.Labels{"kind": "probe"}).
 			Inc()
 
 		if n%64 == 0 {
@@ -150,14 +150,14 @@ func (s *diagnosticSink) flush(batch []dataobject.TNegotiationProbe) []dataobjec
 	}
 
 	if err != nil {
-		metricsRepo.Counter("diagnostic_flush_failed_total", metrics.Labels{"kind": "probe"}).Add(int64(size))
+		metricsRepo.Counter("obs_flush_failed_total", metrics.Labels{"kind": "probe"}).Add(int64(size))
 		logging.LogErrorF("diagnostic sink: flush failed count=%d,error=%s", size, err.Error())
 		return batch[:0]
 	}
 
 	s.flushed.Add(int64(size))
-	metricsRepo.Counter("diagnostic_flush_total", metrics.Labels{"kind": "probe"}).Add(int64(size))
-	metricsRepo.Histogram("diagnostic_sink_batch", metrics.Labels{"kind": "probe"}).Observe(float64(size))
+	metricsRepo.Counter("obs_flush_total", metrics.Labels{"kind": "probe"}).Add(int64(size))
+	metricsRepo.Histogram(metrics.MetricDiagnosticSinkBatch, metrics.Labels{"kind": "probe"}).Observe(float64(size))
 
 	return batch[:0] //在本类内所有写数据库都是同步, 复用底层数据
 }

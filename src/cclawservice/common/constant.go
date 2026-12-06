@@ -34,6 +34,8 @@ const (
 	DefaultAgentConcurrency = 8
 	// AgentGateWaitTimeout 获取每 Agent 并发许可的最长等待;超时返回 "Agent 忙"。
 	AgentGateWaitTimeout = 30
+
+	DefaultQueryWindow = 24 * 60 * 60 // 默认查询数据的时间窗口
 )
 
 const (
@@ -69,8 +71,12 @@ const (
 	RelativeGetSessionsUrl     = "/GetSessions"
 	RelativeGetSessionTurnsUrl = "/GetSessionTurns"
 
-	RelativeDiagnosticUrl = "/diagnostic"
-	RelativeMetricsUrl    = "/metric" //获取可观测性的结果数据
+	RelativeDiagnosticUrl             = "/diagnostic"
+	RelativeDiagnosticTaskExportUrl   = "/diagnostic/export"
+	RelativeDiagnosticTaskStatusUrl   = "/diagnostic/status"
+	RelativeDiagnosticTaskCancelUrl   = "/diagnostic/cancel"
+	RelativeDiagnosticTaskDownloadUrl = "/diagnostic/download"
+	RelativeMetricsUrl                = "/metric" //获取可观测性的结果数据
 )
 
 // PlanMode 是单轮聊天,还是plan mode

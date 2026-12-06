@@ -29,10 +29,10 @@ var orchestratorUpsertKey = []struct {
 	Table   string
 	Columns []string
 }{
-	{"t_plan", []string{"neg_id", "session_id", "turn_id"}},                // orchestrator_accessor.SavePlan
-	{"t_plan_task", []string{"turn_id", "task_id"}},                        // orchestrator_accessor.UpsertTask
-	{"t_approval", []string{"turn_id", "kind", "attempt", "tool", "rule"}}, // observability_accessor.SaveApproval
-	{"t_intention_decision", []string{"neg_id", "turn_id", "attempt"}},     // orchestrator_accessor.SaveDecision
+	{"t_plan", []string{"neg_id", "session_id", "turn_id"}},                               // orchestrator_accessor.SavePlan
+	{"t_plan_task", []string{"turn_id", "task_id"}},                                       // orchestrator_accessor.UpsertTask
+	{"t_approval", []string{"turn_id", "kind", "attempt", "tool", "rule", "path_digest"}}, // observability_accessor.SaveApproval
+	{"t_intention_decision", []string{"neg_id", "turn_id", "attempt"}},                    // orchestrator_accessor.SaveDecision
 }
 
 func (db *OrchestratorAccessor) CheckSchema() error {

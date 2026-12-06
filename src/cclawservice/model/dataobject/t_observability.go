@@ -46,12 +46,20 @@ type TApproval struct {
 	Decision    string `gorm:"column:decision" json:"Decision"`
 	WaitedMs    int64  `gorm:"column:waited_ms" json:"WaitedMs"`
 
-	WarningCount int    `gorm:"column:warning_count" json:"WarningCount"`
-	RepeatCount  int    `gorm:"column:repeat_count" json:"RepeatCount"` // 1 = 首次,> 1表示多次
-	Rule         string `gorm:"column:rule" json:"Rule"`
-	Sensitive    bool   `gorm:"column:sensitive" json:"Sensitive"`
-	Reason       string `gorm:"column:reason" json:"Reason"`
-	CreatedAt    int64  `gorm:"column:created_at" json:"CreatedAt"`
+	WarningCount int `gorm:"column:warning_count" json:"WarningCount"`
+
+	//同一(turn,kind,attempt,tool,rule,path)内的重复次数 1 = 首次,> 1表示多次
+	RepeatCount int `gorm:"column:repeat_count" json:"RepeatCount"`
+
+	Rule      string `gorm:"column:rule" json:"Rule"`
+	Sensitive bool   `gorm:"column:sensitive" json:"Sensitive"`
+	Reason    string `gorm:"column:reason" json:"Reason"`
+
+	// 拒绝审计的路径双列
+	PathDigest string `gorm:"column:path_digest" json:"PathDigest"`
+	PathMasked string `gorm:"column:path_masked" json:"PathMasked"`
+
+	CreatedAt int64 `gorm:"column:created_at" json:"CreatedAt"`
 }
 
 func (TApproval) TableName() string { return "t_approval" }

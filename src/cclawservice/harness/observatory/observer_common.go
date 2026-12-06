@@ -164,5 +164,6 @@ type DenyEvent struct {
 	Decision  ApprovalDecision
 	Rule      string
 	Reason    string
-	Sensitive bool // 命中denyRoots 等敏感规则
+	Path      string // 触发拒绝的绝对路径:仅内存传递,落库前必须 digest + mask
+	Sensitive bool   // 命中denyRoots 等敏感规则
 }

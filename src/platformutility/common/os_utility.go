@@ -151,7 +151,7 @@ func IsSafeDir(dir string) bool {
 }
 
 func CreateDir(path string) error {
-	return os.MkdirAll(path, 0755) //递归创建
+	return os.MkdirAll(path, 0o755) //递归创建
 }
 
 func CreateFile(filename string) (*os.File, error) {
