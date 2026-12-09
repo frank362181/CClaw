@@ -29,12 +29,12 @@ func GetObservatoryService(db core.IBaseDatabase) (*ObservabilityService, error)
 	return observabilityService, nil
 }
 
-func (svc *ObservabilityService) CountProbes(turnId string, from, to int64) (int64, error) {
-	return svc.observatoryAccessor.CountProbes(turnId, from, to)
+func (svc *ObservabilityService) CountProbes(comCode, turnId string, from, to int64) (int64, error) {
+	return svc.observatoryAccessor.CountProbes(comCode, turnId, from, to)
 }
 
-func (svc *ObservabilityService) Probes(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TNegotiationProbe, error) {
-	probes, err := svc.observatoryAccessor.ListProbes(turnID, from, to, afterId, limit)
+func (svc *ObservabilityService) Probes(comCode, turnID string, from, to, afterId int64, limit int) ([]*dataobject.TNegotiationProbe, error) {
+	probes, err := svc.observatoryAccessor.ListProbes(comCode, turnID, from, to, afterId, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -42,12 +42,12 @@ func (svc *ObservabilityService) Probes(turnID string, from, to, afterId int64, 
 	return probes, nil
 }
 
-func (svc *ObservabilityService) CountApprovals(turnId string, from, to int64) (int64, error) {
-	return svc.observatoryAccessor.CountApprovals(turnId, from, to)
+func (svc *ObservabilityService) CountApprovals(comCode, turnId string, from, to int64) (int64, error) {
+	return svc.observatoryAccessor.CountApprovals(comCode, turnId, from, to)
 }
 
-func (svc *ObservabilityService) Approvals(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TApproval, error) {
-	approvals, err := svc.observatoryAccessor.ListApprovals(turnID, from, to, afterId, limit)
+func (svc *ObservabilityService) Approvals(comCode, turnID string, from, to, afterId int64, limit int) ([]*dataobject.TApproval, error) {
+	approvals, err := svc.observatoryAccessor.ListApprovals(comCode, turnID, from, to, afterId, limit)
 	if err != nil {
 		return nil, err
 	}

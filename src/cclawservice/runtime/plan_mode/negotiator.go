@@ -188,6 +188,7 @@ func (n *IntentionNegotiator) Negotiate(ctx context.Context, req NegotiationRequ
 
 				// 终止轮拒绝探测登记留痕,否则"为什么没表态"查不到
 				observatory.OnProbe(observatory.ProbeEvent{
+					ComCode: observatory.ComCodeFrom(ctx),
 					NegID:   negotiationResponse.NegID,
 					TurnID:  req.TurnID,
 					Attempt: req.Attempt,

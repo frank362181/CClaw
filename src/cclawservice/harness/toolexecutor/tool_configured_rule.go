@@ -148,7 +148,7 @@ func (c ToolConfigRules) admitPath(env ToolEnv, spec ToolSpec, input map[string]
 	for _, rawPath := range rawPaths {
 		realPath, err := pCommon.ResolvePath(rawPath, env.WorkRoot)
 		if err != nil {
-			permission := denyRule("invalid-path", "%s", err.Error())
+			permission := denyRule("invalid-path", "路径无法解析(格式非法或缺少工作区根)")
 			permission.TargetPath = rawPath
 			return permission
 		}
@@ -157,7 +157,7 @@ func (c ToolConfigRules) admitPath(env ToolEnv, spec ToolSpec, input map[string]
 
 	// deny-path -- 最高优先级,任何工具、模式都不例外
 	if hit, pattern := matchDenyRoot(resolved, c.DenyRoots); hit {
-		permission := denyRule("deny-path", "路径命中禁止访问的根(规则:%s)", pattern)
+		permission := denyRuleByIndex("deny-path", c.DenyRoots, pattern)
 		permission.TargetPath = resolved[0] // 本轮首个被检查的路径
 		permission.Sensitive = true
 		return permission
@@ -178,13 +178,13 @@ func (c ToolConfigRules) admitPath(env ToolEnv, spec ToolSpec, input map[string]
 	// 写类,WorkRoots为空时退化为WorkRoot
 	roots := c.writeRoots(env.WorkRoot)
 	if len(roots) == 0 {
-		permission := denyRule("no-write-root", "写入根路径为配置,且Agent工作区未初始化")
+		permission := denyRule("no-write-root", "未配置可写根,且Agent工作区未初始化")
 		permission.TargetPath = resolved[0]
 		return permission
 	}
 
 	if !allToolWithinRoots(resolved, roots) {
-		permission := denyRule("write-oudside-root", "写入路径 %s 不在允许的根内(允许:%s)", strings.Join(resolved, ","), strings.Join(roots, ","))
+		permission := denyRuleByIndex("write-oudside-root", roots, resolved[0])
 		permission.TargetPath = resolved[0]
 		return permission
 	}
@@ -245,6 +245,19 @@ func (c ToolConfigRules) readRoots() []string {
 // 构造一条拒绝的规则
 func denyRule(rule, format string, args ...any) Permission {
 	return Permission{Rule: rule, Reason: fmt.Sprintf(format, args...)}
+}
+
+func denyRuleByIndex(rule string, roots []string, hit string) Permission {
+	index := -1
+	for i, root := range roots {
+		if root == hit {
+			index = i
+			break
+		}
+	}
+
+	reason := fmt.Sprintf("路径命中禁止访问的根(规则序号:%d/%d)", index, len(roots))
+	return denyRule(rule, reason)
 }
 
 func denyCause(rule string, cause error) Permission {

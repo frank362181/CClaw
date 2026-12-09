@@ -13,6 +13,7 @@ import (
 	exception2 "my.favorite/cclawservice/exception"
 	"my.favorite/cclawservice/model/dataobject"
 	pCommon "my.favorite/platformutility/common"
+	"my.favorite/platformutility/database"
 	"my.favorite/platformutility/database/core"
 	"my.favorite/platformutility/exception"
 )
@@ -24,15 +25,24 @@ const (
 
 type IObservabilityAccessor interface {
 	AppendProbes(probes []dataobject.TNegotiationProbe) error
-	CountProbes(turnID string, from, to int64) (int64, error)
-	ListProbes(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TNegotiationProbe, error)
+	CountProbes(comCode, turnID string, from, to int64) (int64, error)
+	ListProbes(comCode, turnID string, from, to, afterId int64, limit int) ([]*dataobject.TNegotiationProbe, error)
 	DeleteProbes(beforeUnix int64) (int64, error)
 
 	SaveApproval(approval *dataobject.TApproval) error
-	CountApprovals(turnID string, from, to int64) (int64, error)
-	ListApprovals(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TApproval, error)
+
+	// FailStagePending 把超时仍未裁决的pending行收敛为终态,避免影响返回的行数
+	FailStagePending(beforeUnix int64, decision string) (int64, error)
+
+	CountApprovals(comCode, turnID string, from, to int64) (int64, error)
+	ListApprovals(comCode, turnID string, from, to, afterId int64, limit int) ([]*dataobject.TApproval, error)
 	DeleteApprovals(beforeUnix int64) (int64, error)
 	CountPendingApprovals(beforeUnix int64) (int64, error)
+
+	// SaveExportTask 下载任务的持久化和管理方法
+	SaveExportTask(task *dataobject.TExportTask) error
+	ListExportTasks(createdAfter int64, limit int) ([]*dataobject.TExportTask, error)
+	DeleteExportTasks(beforeUnix int64) (int64, error)
 }
 
 type ObservabilityAccessor struct {
@@ -97,11 +107,37 @@ func (db *ObservabilityAccessor) SaveApproval(approval *dataobject.TApproval) er
 	}).Create(approval).Error
 }
 
-func (db *ObservabilityAccessor) CountProbes(turnID string, from, to int64) (int64, error) {
+func (db *ObservabilityAccessor) FailStagePending(beforeUnix int64, decision string) (int64, error) {
+	if beforeUnix <= 0 {
+		return 0, nil
+	}
+
+	decision = strings.TrimSpace(decision)
+	if decision == pCommon.BlankString {
+		decision = "interrupted" // 为中断
+	}
+
+	now := pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
+	result := db.gormDb.Model(&dataobject.TApproval{}).
+		Where("decision = ? AND created_at < ?", "pending", beforeUnix).
+		Updates(map[string]any{
+			"decision":   decision,
+			"decided_at": now,
+			"waited_ms":  gorm.Expr("(? - requested_at) * 1000", now),
+			"reason":     "abandoned: no waiter(crash/restart)",
+		})
+	if result.Error != nil {
+		return 0, exception2.DatabaseExecErrEx2("observability accessor: converge pending approvals before %d failed:%s", beforeUnix, result.Error.Error())
+	}
+
+	return result.RowsAffected, nil
+}
+
+func (db *ObservabilityAccessor) CountProbes(comCode, turnID string, from, to int64) (int64, error) {
 	var n int64
-	err := db.gormDb.Model(&dataobject.TNegotiationProbe{}).
-		Where("turn_id = ? AND created_at > ? AND created_at <= ?", turnID, from, to).
-		Count(&n).Error
+	query := db.gormDb.Model(&dataobject.TNegotiationProbe{}).
+		Where("turn_id = ? AND created_at > ? AND created_at <= ?", turnID, from, to)
+	err := database.BuildWhereQuery(query, "com_code", comCode).Count(&n).Error
 
 	if err != nil {
 		return 0, exception2.DatabaseQueryErrEx2("observability accessor:count probes failed:%s", err.Error())
@@ -110,12 +146,13 @@ func (db *ObservabilityAccessor) CountProbes(turnID string, from, to int64) (int
 	return n, nil
 }
 
-func (db *ObservabilityAccessor) ListProbes(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TNegotiationProbe, error) {
+func (db *ObservabilityAccessor) ListProbes(comCode, turnID string, from, to, afterId int64, limit int) ([]*dataobject.TNegotiationProbe, error) {
 	if limit <= 0 {
 		limit = defaultPageSize //
 	}
 	var rows []*dataobject.TNegotiationProbe
-	err := db.gormDb.Where("turn_id = ? AND created_at > ? AND created_at <= ? AND id > ?", turnID, from, to, afterId).
+	query := db.gormDb.Where("turn_id = ? AND created_at > ? AND created_at <= ? AND id > ?", turnID, from, to, afterId)
+	err := database.BuildWhereQuery(query, "com_code", comCode).
 		Order("id ASC").
 		Limit(limit).
 		Find(&rows).Error
@@ -123,10 +160,11 @@ func (db *ObservabilityAccessor) ListProbes(turnID string, from, to, afterId int
 	return rows, err
 }
 
-func (db *ObservabilityAccessor) CountApprovals(turnID string, from, to int64) (int64, error) {
+func (db *ObservabilityAccessor) CountApprovals(comCode, turnID string, from, to int64) (int64, error) {
 	var n int64
-	err := db.gormDb.Model(&dataobject.TApproval{}).
-		Where("turn_id = ? AND created_at > ? AND created_at <= ?", turnID, from, to).
+	query := db.gormDb.Model(&dataobject.TApproval{}).
+		Where("turn_id = ? AND created_at > ? AND created_at <= ?", turnID, from, to)
+	err := database.BuildWhereQuery(query, "com_code", comCode).
 		Count(&n).Error
 
 	if err != nil {
@@ -136,12 +174,13 @@ func (db *ObservabilityAccessor) CountApprovals(turnID string, from, to int64) (
 	return n, nil
 }
 
-func (db *ObservabilityAccessor) ListApprovals(turnID string, from, to, afterId int64, limit int) ([]*dataobject.TApproval, error) {
+func (db *ObservabilityAccessor) ListApprovals(comCode, turnID string, from, to, afterId int64, limit int) ([]*dataobject.TApproval, error) {
 	if limit <= 0 {
 		limit = defaultPageSize
 	}
 	var rows []*dataobject.TApproval
-	err := db.gormDb.Where("turn_id = ? AND created_at > ? AND created_at <= ? AND id > ?", turnID, from, to, afterId).
+	query := db.gormDb.Where("turn_id = ? AND created_at > ? AND created_at <= ? AND id > ?", turnID, from, to, afterId)
+	err := database.BuildWhereQuery(query, "com_code", comCode).
 		Order("id ASC").
 		Limit(limit).
 		Find(&rows).Error
@@ -169,6 +208,65 @@ func (db *ObservabilityAccessor) CountPendingApprovals(beforeUnix int64) (int64,
 
 	return n, nil
 }
+
+func (db *ObservabilityAccessor) SaveExportTask(task *dataobject.TExportTask) error {
+	if task == nil || strings.TrimSpace(task.TaskID) == pCommon.BlankString {
+		return nil
+	}
+
+	return db.gormDb.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "task_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"com_code":    gorm.Expr("excluded.com_code"),
+			"owner":       gorm.Expr("excluded.owner"),
+			"turn_id":     gorm.Expr("excluded.turn_id"),
+			"kind":        gorm.Expr("excluded.kind"),
+			"from_ts":     gorm.Expr("excluded.from_ts"),
+			"to_ts":       gorm.Expr("excluded.to_ts"),
+			"max_rows":    gorm.Expr("excluded.max_rows"),
+			"status":      gorm.Expr("excluded.status"),
+			"stage":       gorm.Expr("excluded.stage"),
+			"progress":    gorm.Expr("excluded.progress"),
+			"total_rows":  gorm.Expr("excluded.total_rows"),
+			"written":     gorm.Expr("excluded.written"),
+			"bytes":       gorm.Expr("excluded.bytes"),
+			"truncated":   gorm.Expr("excluded.truncated"),
+			"file_name":   gorm.Expr("excluded.file_name"),
+			"error":       gorm.Expr("excluded.error"),
+			"updated_at":  gorm.Expr("excluded.updated_at"),
+			"finished_at": gorm.Expr("excluded.finished_at"),
+		}),
+	}).Create(task).Error
+}
+
+func (db *ObservabilityAccessor) ListExportTasks(createdAfter int64, limit int) ([]*dataobject.TExportTask, error) {
+	if limit <= 0 {
+		limit = defaultPageSize
+	}
+
+	var rows []*dataobject.TExportTask
+	err := db.gormDb.Where("created_at >= ?", createdAfter).
+		Order("created_at DESC").
+		Limit(limit).
+		Find(&rows).Error
+	if err != nil {
+		return nil, exception2.DatabaseExecErrEx2("observability accessor:listExportTasks failed:%s", err.Error())
+	}
+
+	return rows, nil
+}
+
+func (db *ObservabilityAccessor) DeleteExportTasks(beforeUnix int64) (int64, error) {
+	result := db.gormDb.Where("created_at < ? AND status NOT IN ?", beforeUnix, []string{"queued", "running", "cancelling"}).
+		Delete(&dataobject.TExportTask{})
+	if result.Error != nil {
+		return 0, exception2.DatabaseExecErrEx2("observability accessor:deleteExportTasks failed:%s", result.Error.Error())
+	}
+
+	return result.RowsAffected, nil
+}
+
+// ====================================== private functions & methods =======================================
 
 // 分批删除
 func (db *ObservabilityAccessor) batchDelete(table string, beforeUnix int64) (int64, error) {

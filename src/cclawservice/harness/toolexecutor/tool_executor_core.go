@@ -57,6 +57,7 @@ func (e *executorCore) executeOne(ctx context.Context, env ToolEnv, invocation T
 		// 2.权限拒绝审计
 		stage := observatory.StageFrom(ctx)
 		observatory.OnDeny(observatory.DenyEvent{
+			ComCode:   observatory.ComCodeFrom(ctx),
 			NegID:     observatory.NegIDFrom(ctx),
 			Attempt:   observatory.AttemptFrom(ctx),
 			TurnID:    env.TurnID,

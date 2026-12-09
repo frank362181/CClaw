@@ -7,12 +7,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	cCommon "my.favorite/cclawservice/common"
+	"my.favorite/cclawservice/config"
 	myException "my.favorite/cclawservice/exception"
 	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/cclawservice/request"
 	"my.favorite/cclawservice/runtime"
 	chatCommon "my.favorite/cclawservice/runtime/common"
 	"my.favorite/cclawservice/service"
+	"my.favorite/platformutility/apperr"
 	"my.favorite/platformutility/common"
 	"my.favorite/platformutility/concurrency"
 	pException "my.favorite/platformutility/exception"
@@ -28,7 +30,8 @@ const (
 type ChatController struct {
 	baseController.BaseController
 
-	concurrent concurrency.IConcurrencyController //全局并发控制器
+	chattingConfig config.ChatConfig
+	concurrent     concurrency.IConcurrencyController //全局并发控制器
 }
 
 var chatController = common.GetSingleton(func() *ChatController {
@@ -41,11 +44,12 @@ var chatController = common.GetSingleton(func() *ChatController {
 	}
 }).Instance()
 
-func GetChatController(svc pService.IService, cc concurrency.IConcurrencyController) *ChatController {
+func GetChatController(cfg config.ChatConfig, svc pService.IService, cc concurrency.IConcurrencyController) *ChatController {
 	if svc == nil || cc == nil {
 		panic("parameters of chatting service cannot be nil")
 	}
 
+	chatController.chattingConfig = cfg // 聊天的配置信息
 	chatController.Service = svc
 	chatController.concurrent = cc
 
@@ -165,10 +169,21 @@ func (cc *ChatController) Chat(c *gin.Context) {
 		return
 	}
 
+	loginSession, ok := getAuthentication(c)
+	if !ok {
+		return
+	}
+
 	// 全局聊天并发闸:同步/流式共用总预算,满则 503(快速拒绝,不排队)
+	userKey := "user:" + loginSession.LoginName // 获得用户的唯一键,用来控制每个实例的并发
+
 	var release func()
 	var err error
-	if release, err = cc.concurrent.TryAcquire(context.Background(), common.BlankString, 0); err != nil {
+	if release, err = cc.concurrent.TryAcquire(context.Background(), userKey, cc.chattingConfig.Chat.MaxRoutines); err != nil {
+		if kind := apperr.Of(err); kind != nil {
+			respondKind(c, kind)
+			return
+		}
 		respondKind(c, myException.ChatServerBusyKind)
 		return
 	}
@@ -220,10 +235,20 @@ func (cc *ChatController) ChatStream(c *gin.Context) {
 		return
 	}
 
+	loginSession, ok := getAuthentication(c)
+	if !ok {
+		return
+	}
+
 	// 全局聊天并发闸:同步/流式共用总预算,满则 503(此时尚未写 SSE 头,可回普通 JSON)
+	userKey := "user:" + loginSession.LoginName
 	var release func()
 	var err error
-	if release, err = cc.concurrent.TryAcquire(c.Request.Context(), common.BlankString, 0); err != nil {
+	if release, err = cc.concurrent.TryAcquire(c.Request.Context(), userKey, cc.chattingConfig.Chat.MaxRoutines); err != nil {
+		if kind := apperr.Of(err); kind != nil {
+			respondKind(c, kind)
+			return
+		}
 		respondKind(c, myException.ChatServerBusyKind)
 		return
 	}

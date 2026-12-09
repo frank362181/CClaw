@@ -22,6 +22,7 @@ var orchestratorModels = []any{
 	&dataobject.TApproval{},
 	&dataobject.TNegotiationProbe{},
 	&dataobject.TIntentionDecision{},
+	&dataobject.TExportTask{},
 }
 
 // orchestratorUpsertKey 描述各表 upsert 所依赖的唯一键
@@ -33,6 +34,7 @@ var orchestratorUpsertKey = []struct {
 	{"t_plan_task", []string{"turn_id", "task_id"}},                                       // orchestrator_accessor.UpsertTask
 	{"t_approval", []string{"turn_id", "kind", "attempt", "tool", "rule", "path_digest"}}, // observability_accessor.SaveApproval
 	{"t_intention_decision", []string{"neg_id", "turn_id", "attempt"}},                    // orchestrator_accessor.SaveDecision
+	{"t_export_task", []string{"task_id"}},
 }
 
 func (db *OrchestratorAccessor) CheckSchema() error {

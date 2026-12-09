@@ -13,8 +13,8 @@ package concurrency
 import (
 	"context"
 	"sync"
-	"time"
 
+	"my.favorite/cclawservice/exception"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -22,13 +22,17 @@ const (
 	DefaultMaxWaitSeconds = 10 // context获取锁最大的等待时间,unit=second
 )
 
+type runningCounter struct {
+	active int
+}
+
 type ConcurrentController struct {
 	lock sync.Mutex
 
 	max    int // 支持的聊天的最大链接数
 	active int // 当前活跃的聊天链接数
 
-	waiters []chan struct{} // 等待着队列(FIFO),关闭 ch 表示获得许可
+	running map[string]*runningCounter // 已经在运行的计数
 }
 
 var concurrentController = pCommon.GetSingleton(func() *ConcurrentController {
@@ -57,62 +61,48 @@ func (cc *ConcurrentController) Active() int {
 // TryAcquire 为了接口兼容,这里key,limit并无用处
 func (cc *ConcurrentController) TryAcquire(ctx context.Context, key string, limit int) (release func(), err error) {
 	cc.lock.Lock()
+	defer cc.lock.Unlock()
 
-	if cc.max-cc.active > 0 {
-		cc.active++
-
-		cc.lock.Unlock()
-		return cc.release, nil
+	if cc.max-cc.active <= 0 {
+		return nil, exception.ChatServerBusyKind.Newf("server busy: global capacity reached")
 	}
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	waitCh := make(chan struct{})
-	cc.waiters = append(cc.waiters, waitCh) //添加等待线程
-	cc.lock.Unlock()
-
-	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(DefaultMaxWaitSeconds)*time.Second)
-	defer cancel()
-
-	select {
-	case <-waitCtx.Done(): //超时/取消(cancel被调用了)
-		cc.lock.Lock()
-
-		// 仍然排队 -> 取消排队
-		for i, w := range cc.waiters {
-			if w == waitCh {
-				cc.waiters = append(cc.waiters[:i], cc.waiters[i+1:]...)
-				cc.lock.Unlock()
-
-				return nil, waitCtx.Err()
-			}
+	if key != pCommon.BlankString && limit > 0 {
+		if cc.running == nil {
+			cc.running = make(map[string]*runningCounter)
+		}
+		counter := cc.running[key]
+		if counter == nil {
+			counter = &runningCounter{}
+			cc.running[key] = counter
 		}
 
-		// 已不在队列(释放方刚移交许可) -> 归还许可后以取消首场,避免许可泄漏
-		cc.lock.Unlock()
-		cc.release()
-		return nil, waitCtx.Err()
-	case <-waitCh:
-		// 释放方已把许可移交给本等待者
-		return cc.release, nil
+		if counter.active >= limit {
+			// 当前用户的并发实例已经超限
+			return nil, exception.ChatBusyKind.Newf("chat busy:per-key capacity reached:%s", key)
+		}
+
+		counter.active++
+		cc.active++
+
+		return func() {
+			cc.lock.Lock()
+			defer cc.lock.Unlock()
+
+			counter.active--
+			cc.active--
+			if counter.active <= 0 {
+				delete(cc.running, key)
+			}
+		}, nil
 	}
+
+	cc.active++
+	return func() {
+		cc.lock.Lock()
+		defer cc.lock.Unlock()
+		cc.active--
+	}, nil
 }
 
 func (cc *ConcurrentController) Destroy() {}
-
-// ================================ private functions & methods =============================
-
-func (cc *ConcurrentController) release() {
-	cc.lock.Lock()
-	defer cc.lock.Unlock()
-
-	if len(cc.waiters) > 0 {
-		w := cc.waiters[0]
-		cc.waiters = cc.waiters[1:]
-		close(w) //唤醒队首,许可直接转移(active不变)
-		return
-	}
-
-	cc.active--
-}

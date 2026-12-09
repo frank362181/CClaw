@@ -35,7 +35,8 @@ const (
 	// AgentGateWaitTimeout 获取每 Agent 并发许可的最长等待;超时返回 "Agent 忙"。
 	AgentGateWaitTimeout = 30
 
-	DefaultQueryWindow = 24 * 60 * 60 // 默认查询数据的时间窗口
+	DefaultQueryWindow     = 24 * 60 * 60 // 默认查询数据的时间窗口
+	DefaultQueryWindowWeek = DefaultQueryWindow * 7
 )
 
 const (

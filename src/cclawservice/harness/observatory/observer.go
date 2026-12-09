@@ -8,6 +8,7 @@ package observatory
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"my.favorite/cclawservice/common/llmproto"
@@ -61,6 +62,59 @@ func OnTokenUsage(provider dataobject.TLlm, stream bool, u *llmproto.ChatComplet
 }
 
 // ======================== block are for calling timing =================
+
+type agentContextKey struct{}
+
+func WithAgent(ctx context.Context, agentId string) context.Context {
+	return context.WithValue(ctx, agentContextKey{}, agentId)
+}
+
+func AgentFrom(ctx context.Context) string {
+	if ctx == nil {
+		return "unknown"
+	}
+
+	if v, ok := ctx.Value(agentContextKey{}).(string); ok && v != pCommon.BlankString {
+		return v
+	}
+
+	return "unknown"
+}
+
+type comCodeContextKey struct{}
+
+func WithComCode(ctx context.Context, code string) context.Context {
+	return context.WithValue(ctx, comCodeContextKey{}, strings.TrimSpace(code))
+}
+
+func ComCodeFrom(ctx context.Context) string {
+	if ctx == nil {
+		return pCommon.BlankString
+	}
+
+	if v, ok := ctx.Value(comCodeContextKey{}).(string); ok {
+		return v
+	}
+
+	return pCommon.BlankString
+}
+
+type modelContextKey struct{}
+
+func WithMode(ctx context.Context, mode string) context.Context {
+	return context.WithValue(ctx, modelContextKey{}, mode)
+}
+
+func ModeFrom(ctx context.Context) string {
+	if ctx == nil {
+		return "off"
+	}
+	if v, ok := ctx.Value(modelContextKey{}).(string); ok && v != pCommon.BlankString {
+		return v
+	}
+
+	return "off"
+}
 
 type negIDContextKey struct{}
 
@@ -162,12 +216,16 @@ func OnLlmTiming(ctx context.Context, llm dataobject.TLlm, stream bool, lastToke
 		"model":    llm.GetModelName(),
 		"stream":   strconv.FormatBool(stream),
 		"result":   result,
+		"agent":    AgentFrom(ctx),
+		"mode":     ModeFrom(ctx),
 	}).Inc()
 	metricsRepo.Histogram(metrics.MetricLLMTTFSMs, metrics.Labels{
 		"provider": llm.ProviderId,
+		"model":    llm.GetModelName(),
 	}).Observe(float64(timing.TtftMs))
 	metricsRepo.Histogram("llm_total_ms", metrics.Labels{
 		"provider": llm.ProviderId,
+		"model":    llm.GetModelName(),
 	}).Observe(float64(timing.TotalMs))
 
 	reportLlmTiming(ctx, timing, observatoryInstance.onLLMTiming)
@@ -197,9 +255,11 @@ func OnTurnTiming(ctx context.Context, turnTiming TurnTiming, turnStart time.Tim
 	metricsRepo := metrics.GetMetricsRepo()
 	metricsRepo.Counter("turn_completed_total", metrics.Labels{
 		"result": result,
+		"agent":  AgentFrom(ctx),
+		"mode":   ModeFrom(ctx),
 	}).Inc()
 
-	metricsRepo.Histogram("turn_total_ms", metrics.Labels{"result": result}).Observe(float64(turnTiming.TotalMs))
+	metricsRepo.Histogram("turn_total_ms", metrics.Labels{"result": result, "mode": ModeFrom(ctx)}).Observe(float64(turnTiming.TotalMs))
 
 	reportTurnTiming(ctx, turnTiming, observatoryInstance.onTurnTiming)
 }
@@ -229,6 +289,8 @@ func MaskPath(path string) string {
 }
 
 func MaskLog(log string) string { return observatoryInstance.interactiveObserver.maskLog(log) }
+
+func MaskForDB(log string) string { return observatoryInstance.interactiveObserver.maskForDB(log) }
 
 func OnCounter(name string, labels map[string]any) {
 	observatoryInstance.interactiveObserver.counter(name, labels)

@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -26,10 +25,14 @@ import (
 
 	"my.favorite/cclawservice/exception"
 	"my.favorite/cclawservice/harness/observatory/metrics"
+	"my.favorite/cclawservice/model/dataaccessor"
+	"my.favorite/cclawservice/model/dataobject"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/concurrency"
+	"my.favorite/platformutility/database/core"
 	exception2 "my.favorite/platformutility/exception"
 	"my.favorite/platformutility/logging"
+	baseService "my.favorite/platformutility/webbase/middleware/service"
 )
 
 const (
@@ -42,18 +45,23 @@ const (
 	exportProgressScale = 100
 
 	defaultPageSize = 100 // 每页默认的记录条数
+
+	// 复用已经完成的任务时,距过期时间必须有足够的时间
+	exportReuseMinRemaining     = 30 * time.Minute
+	exportReuseWindowsTolerance = 5 * time.Minute // 允许的时间偏差
 )
 
 type ExportTaskStatus string
 
 const (
-	ExportTaskStatusQueued    ExportTaskStatus = "queued"
-	ExportTaskStatusRunning   ExportTaskStatus = "running"
-	ExportTaskStatusDone      ExportTaskStatus = "done"
-	ExportTaskStatusFailed    ExportTaskStatus = "failed"
-	ExportTaskStatusCanceling ExportTaskStatus = "cancelling"
-	ExportTaskStatusCancelled ExportTaskStatus = "cancelled"
-	ExportTaskStatusExpired   ExportTaskStatus = "expired"
+	ExportTaskStatusQueued      ExportTaskStatus = "queued"
+	ExportTaskStatusRunning     ExportTaskStatus = "running"
+	ExportTaskStatusDone        ExportTaskStatus = "done"
+	ExportTaskStatusFailed      ExportTaskStatus = "failed"
+	ExportTaskStatusCanceling   ExportTaskStatus = "cancelling"
+	ExportTaskStatusCancelled   ExportTaskStatus = "cancelled"
+	ExportTaskStatusInterrupted ExportTaskStatus = "interrupted" // 服务重启导致的任务中断
+	ExportTaskStatusExpired     ExportTaskStatus = "expired"
 )
 
 type StageType string
@@ -68,6 +76,7 @@ const (
 )
 
 type ExportStartInput struct {
+	ComCode string // 表示所属的公司
 	Owner   string
 	TurnId  string
 	Kind    string
@@ -78,6 +87,7 @@ type ExportStartInput struct {
 
 // ExportTask 一个任务的对外输出视图
 type ExportTask struct {
+	ComCode   string           `json:"com_code"`
 	TaskID    string           `json:"taskId"`
 	Owner     string           `json:"owner"`
 	TurnID    string           `json:"turnId"`
@@ -105,35 +115,35 @@ type ExportTask struct {
 
 // ExportService 导出任务管理器
 type ExportService struct {
+	baseService.BaseService
+
 	lock  sync.RWMutex
 	tasks map[string]*ExportTask
 
-	observatoryService *ObservabilityService
+	//observatoryService *ObservabilityService
+	dataAccessor dataaccessor.IObservabilityAccessor
 }
 
 var exportService = pCommon.GetSingleton(func() *ExportService {
 	return &ExportService{
-		tasks:              make(map[string]*ExportTask),
-		observatoryService: nil,
+		tasks:        make(map[string]*ExportTask),
+		dataAccessor: nil,
 	}
 }).Instance()
 
-func GetExportService(svc *ObservabilityService) *ExportService {
-	if exportService.observatoryService != nil {
-		t := reflect.TypeOf(exportService.observatoryService)
-		if t == reflect.TypeOf(ObservabilityService{}) {
-			return exportService
-		}
+func GetExportService(db core.IBaseDatabase /*svc *ObservabilityService*/) (*ExportService, error) {
+	if db == nil {
+		return nil, exception2.ParameterEmptyErrorEx2("observability database: invalid parameter")
 	}
 
-	exportService.observatoryService = svc
-	return exportService
+	exportService.dataAccessor, _ = dataaccessor.GetObservabilityAccessor(db)
+	return exportService, nil
 }
 
 // Start 新建任务并异步执行
 func (svc *ExportService) Start(input ExportStartInput) (*ExportTask, error) {
-	if svc.observatoryService == nil {
-		return nil, exception.RuntimeKind.Newf("export service: observability service not initialized")
+	if svc.dataAccessor == nil {
+		return nil, exception.RuntimeKind.Newf("export service: observability data accessor not initialized")
 	}
 
 	if strings.TrimSpace(input.TurnId) == pCommon.BlankString {
@@ -142,6 +152,7 @@ func (svc *ExportService) Start(input ExportStartInput) (*ExportTask, error) {
 
 	now := pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
 	task := &ExportTask{
+		ComCode: input.ComCode,
 		TaskID:  pCommon.GenerateUUID(),
 		Owner:   input.Owner,
 		TurnID:  input.TurnId,
@@ -156,21 +167,39 @@ func (svc *ExportService) Start(input ExportStartInput) (*ExportTask, error) {
 		UpdatedAt: now,
 	}
 
-	if err := svc.checkQuota(task.Owner); err != nil {
-		return nil, err
-	}
-
-	exportDir, _ := pCommon.ResolvePath(exportDirName, pCommon.GetExecutableDir())
-	if err := pCommon.CreateDir(exportDir); err != nil {
+	exportDir, err := pCommon.ResolvePath(exportDirName, pCommon.GetExecutableDir())
+	if err != nil {
 		return nil, exception.RuntimeKind.New(err.Error())
 	}
 
+	if err = pCommon.CreateDir(exportDir); err != nil {
+		return nil, exception.RuntimeKind.New(err.Error())
+	}
 	task.FileName = fmt.Sprintf("diagnostic_%s_%s_%d.csv", task.TurnID, task.Kind, task.CreatedAt)
 	task.file = pCommon.ResolveRealPath(filepath.Join(exportDir, task.FileName))
 
+	// 同一turn已有活跃的导出任务 -> 复用,避免重复导出
 	svc.lock.Lock()
-	svc.tasks[task.TurnID] = task
+	if existing := svc.getReusableLocked(task); existing != nil {
+		snapshot := svc.snapshotLocked(existing)
+		kind := task.Kind
+		svc.lock.Unlock()
+
+		metrics.GetMetricsRepo().
+			Counter("export_task_reused_total", metrics.Labels{"kind": kind}).
+			Inc()
+
+		return snapshot, nil
+	}
+
+	if err := svc.checkQuotaLocked(task.Owner); err != nil {
+		svc.lock.Unlock()
+		return nil, err
+	}
+	svc.tasks[task.TaskID] = task
 	svc.lock.Unlock()
+
+	svc.persist(task) // 导出任务落库
 
 	// 后台的请求,不随http请求结束而结束
 	if err := concurrency.GetTaskManager().Daemon(concurrency.RoutineSpec{
@@ -187,7 +216,7 @@ func (svc *ExportService) Start(input ExportStartInput) (*ExportTask, error) {
 	return svc.snapshot(task), nil
 }
 
-func (svc *ExportService) Status(owner, taskId string) (*ExportTask, error) {
+func (svc *ExportService) Status(comCode, owner, taskId string) (*ExportTask, error) {
 	svc.lock.RLock()
 	task, ok := svc.tasks[taskId]
 	svc.lock.RUnlock()
@@ -196,11 +225,67 @@ func (svc *ExportService) Status(owner, taskId string) (*ExportTask, error) {
 		return nil, exception2.UnMatchErrorEx2("export service: task not found: %s", taskId)
 	}
 
-	if task.Owner != owner {
+	if task.Owner != owner || task.ComCode != comCode {
 		return nil, exception2.UnMatchErrorEx2("export service: task owner is %s, but %s", task.Owner, owner)
 	}
 
 	return svc.snapshot(task), nil
+}
+
+// Restore : 启动期恢复:1.已完成未过期的任务重新如内存
+// 2. 未完成的残留任务标记为interrupted并清理半成品文件
+func (svc *ExportService) Restore() {
+	if svc.dataAccessor == nil {
+		return
+	}
+
+	deadLine := pCommon.GetDatetimeUtilityInstance().GetNow().Add(-exportTaskTTL).Unix()
+	rows, err := svc.dataAccessor.ListExportTasks(deadLine, 0)
+	if err != nil {
+		logging.LogWarnF("export service: restore tasks failed: %s", err.Error())
+		return
+	}
+
+	exportDir, _ := pCommon.ResolvePath(exportDirName, pCommon.GetExecutableDir())
+	recovered, interrupted := 0, 0
+	for _, row := range rows {
+		task := &ExportTask{
+			TaskID: row.TaskID, ComCode: row.ComCode, Owner: row.Owner, TurnID: row.TurnID,
+			Kind: row.Kind, From: row.From, To: row.To, MaxRows: row.MaxRows,
+			Status: ExportTaskStatus(row.Status), Stage: StageType(row.Stage), Progress: row.Progress,
+			TotalRows: row.TotalRows, Written: row.Written, Bytes: row.Bytes, Truncated: row.Truncated,
+			FileName: row.FileName, Error: row.Error,
+			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, FinishedAt: row.FinishedAt,
+		}
+		task.file = pCommon.ResolveRealPath(filepath.Join(exportDir, task.FileName))
+
+		switch task.Status {
+		case ExportTaskStatusQueued, ExportTaskStatusRunning, ExportTaskStatusCanceling:
+			// 进程重启导致的中断:统一收敛为 interrupted(任务终态,可重跑)
+			task.Status = ExportTaskStatusInterrupted
+			task.Stage = StageFinalizing
+			task.Error = "interrupted: service restarted"
+			task.FinishedAt = pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
+			task.UpdatedAt = task.FinishedAt
+			_ = os.Remove(task.file) // 半成品不留
+			svc.persist(task)
+			interrupted++
+		default:
+			// 已完成/失败:文件还在就恢复可见,文件没了就标记为expired
+			if _, statErr := os.Stat(task.file); statErr != nil && task.Status == ExportTaskStatusDone {
+				task.Status = ExportTaskStatusExpired
+				svc.persist(task)
+				continue
+			}
+			recovered++
+		}
+
+		svc.lock.Lock()
+		svc.tasks[task.TaskID] = task
+		svc.lock.Unlock()
+	}
+
+	logging.LogInfoF("export service: restore done,recovered:%d,interrupted:%d", recovered, interrupted)
 }
 
 // ListTasks 便于UI实现导出历史的页面
@@ -247,7 +332,7 @@ func (svc *ExportService) StartExportCleaner() {
 	}
 }
 
-func (svc *ExportService) Cancel(owner, taskId string) (*ExportTask, error) {
+func (svc *ExportService) Cancel(comCode, owner, taskId string) (*ExportTask, error) {
 	svc.lock.Lock()
 	task, ok := svc.tasks[taskId]
 	if ok && task.Owner != owner {
@@ -270,8 +355,8 @@ func (svc *ExportService) Cancel(owner, taskId string) (*ExportTask, error) {
 }
 
 // VerifyFile 下载前校验文件:必须成功、属于该用户、文件存在
-func (svc *ExportService) VerifyFile(owner, taskId string) (string, string, error) {
-	task, err := svc.Status(owner, taskId)
+func (svc *ExportService) VerifyFile(comCode, owner, taskId string) (string, string, error) {
+	task, err := svc.Status(comCode, owner, taskId)
 	if err != nil {
 		return pCommon.BlankString, pCommon.BlankString, err
 	}
@@ -330,6 +415,14 @@ func (svc *ExportService) cleanup() {
 		metrics.GetMetricsRepo().Counter("export_task_expired_total", metrics.Labels{"kind": task.Kind}).Inc()
 	}
 
+	if svc.dataAccessor != nil {
+		if n, err := svc.dataAccessor.DeleteExportTasks(deadLine); err != nil {
+			logging.LogWarnF("export service: delete export tasks failed: %s", err.Error())
+		} else if n > 0 {
+			logging.LogInfoF("export service: purge expired tasks,rows=%d", n)
+		}
+	}
+
 	// 兜底:清理目录里没有对应任务的孤儿文件
 	exportDir, _ := pCommon.ResolvePath(exportDirName, pCommon.GetExecutableDir())
 	entries, err := os.ReadDir(exportDir)
@@ -351,10 +444,8 @@ func (svc *ExportService) cleanup() {
 	}
 }
 
-func (svc *ExportService) checkQuota(owner string) error {
-	svc.lock.RLock()
-	defer svc.lock.RUnlock()
-
+// 调用方必须先持有锁
+func (svc *ExportService) checkQuotaLocked(owner string) error {
 	global, mine := 0, 0
 	for _, task := range svc.tasks {
 		if task.Status != ExportTaskStatusQueued && task.Status != ExportTaskStatusRunning {
@@ -362,7 +453,7 @@ func (svc *ExportService) checkQuota(owner string) error {
 		}
 
 		global++
-		if owner != pCommon.BlankString && task.Owner == owner {
+		if task.Owner == owner {
 			mine++
 		}
 	}
@@ -383,11 +474,12 @@ func (svc *ExportService) run(ctx context.Context, task *ExportTask) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	svc.lock.Lock()
-	task.Status = ExportTaskStatusRunning // 运行状态
-	task.Stage = StageCounting
-	task.UpdatedAt = pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
-	svc.lock.Unlock()
+	//svc.lock.Lock()
+	//task.Status = ExportTaskStatusRunning // 运行状态
+	//task.Stage = StageCounting
+	//task.UpdatedAt = pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
+	//svc.lock.Unlock()
+	svc.markRunning(task)
 
 	startAt := pCommon.GetDatetimeUtilityInstance().GetNow()
 
@@ -405,7 +497,7 @@ func (svc *ExportService) run(ctx context.Context, task *ExportTask) error {
 	// 估算总行数,作为进度分母
 	var total int64
 	if task.Kind == "probe" || task.Kind == "all" {
-		if n, countErr := svc.observatoryService.CountProbes(task.TurnID, task.From, task.To); countErr == nil {
+		if n, countErr := svc.dataAccessor.CountProbes(task.ComCode, task.TurnID, task.From, task.To); countErr == nil {
 			total += n
 		}
 	}
@@ -466,7 +558,7 @@ func (svc *ExportService) writeProbes(ctx context.Context, task *ExportTask, wri
 			return err
 		}
 
-		rows, err := svc.observatoryService.Probes(task.TurnID, task.From, task.To, afterId, defaultPageSize)
+		rows, err := svc.dataAccessor.ListProbes(task.ComCode, task.TurnID, task.From, task.To, afterId, defaultPageSize)
 		if err != nil {
 			return err
 		}
@@ -518,7 +610,7 @@ func (svc *ExportService) writeApprovals(ctx context.Context, task *ExportTask, 
 			return err
 		}
 
-		rows, err := svc.observatoryService.Approvals(task.TurnID, task.From, task.To, afterId, defaultPageSize)
+		rows, err := svc.dataAccessor.ListApprovals(task.ComCode, task.TurnID, task.From, task.To, afterId, defaultPageSize)
 		if err != nil {
 			return err
 		}
@@ -552,22 +644,52 @@ func (svc *ExportService) writeApprovals(ctx context.Context, task *ExportTask, 
 	}
 }
 
+func (svc *ExportService) markRunning(task *ExportTask) {
+	svc.lock.Lock()
+	task.Status = ExportTaskStatusRunning
+	task.Stage = StageCounting
+	task.UpdatedAt = pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
+	snapshot := *task
+	svc.lock.Unlock()
+
+	snapshot.cancel = nil
+	svc.persist(&snapshot)
+}
+
+// 进度抽样落库,每 10% 或 500 条记录落库
 func (svc *ExportService) bump(task *ExportTask, delta int64) {
 	svc.lock.Lock()
-	defer svc.lock.Unlock()
 
 	task.Written += delta
 	task.Stage = StageWriting
+	persistNow := false
+
 	if task.TotalRows > 0 {
 		progress := int(task.Written * exportProgressScale / task.TotalRows)
 		if progress > exportProgressScale-1 {
 			progress = exportProgressScale - 1 // 完成前最多 99,避免 100%,但还没收尾
 		}
+
+		if progress/10 != task.Progress/10 { // 跨 10% 档位
+			persistNow = true
+		}
 		task.Progress = progress
 	}
 
+	if task.Written%500 == 0 {
+		persistNow = true
+	}
+
 	task.UpdatedAt = pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
+	snapshot := *task
+	svc.lock.Unlock()
+
 	metrics.GetMetricsRepo().Counter("export_rows_total", metrics.Labels{"kind": task.Kind}).Inc()
+
+	if persistNow {
+		snapshot.cancel = nil
+		svc.persist(&snapshot) // 抽样落库
+	}
 }
 
 func (svc *ExportService) finish(task *ExportTask, status ExportTaskStatus, errText string) {
@@ -586,7 +708,16 @@ func (svc *ExportService) finish(task *ExportTask, status ExportTaskStatus, errT
 	}
 	svc.lock.Unlock()
 
+	svc.persist(task) // 终态落库
+
 	metrics.GetMetricsRepo().Counter("export_task_total", metrics.Labels{"status": string(status)}).Inc()
+
+	if status == ExportTaskStatusDone {
+		// 文件字节数只有终态才有意义,在这里可以一次任务一次计量
+		metrics.GetMetricsRepo().
+			Counter("export_bytes_total", metrics.Labels{"kind": task.Kind}).
+			Add(task.Bytes)
+	}
 
 	if status == ExportTaskStatusFailed {
 		logging.LogErrorF("export service: task=%s failed, error=%s", task.TaskID, errText)
@@ -597,8 +728,80 @@ func (svc *ExportService) snapshot(task *ExportTask) *ExportTask {
 	svc.lock.RLock()
 	defer svc.lock.RUnlock()
 
+	return svc.snapshotLocked(task)
+}
+
+// 调用方必须已经持有锁
+func (svc *ExportService) snapshotLocked(task *ExportTask) *ExportTask {
 	copied := *task
 	copied.cancel = nil
 	copied.file = pCommon.BlankString
 	return &copied
+}
+
+// 调用者要先持有锁
+func (svc *ExportService) getReusableLocked(candidate *ExportTask) *ExportTask {
+	if candidate == nil {
+		return nil
+	}
+	now := pCommon.GetDatetimeUtilityInstance().GetNow()
+	for _, task := range svc.tasks {
+		if task.ComCode != candidate.ComCode || task.Owner != candidate.Owner || task.TurnID != candidate.TurnID ||
+			task.Kind != candidate.Kind {
+			continue
+		}
+		if task.MaxRows < candidate.MaxRows {
+			continue
+		}
+		if task.From > candidate.From {
+			continue
+		}
+		if candidate.To-task.To > int64(exportReuseWindowsTolerance/time.Second) {
+			continue
+		}
+
+		switch task.Status {
+		case ExportTaskStatusQueued, ExportTaskStatusRunning:
+			return task // 正在运行直接复用
+		case ExportTaskStatusDone:
+			// 文件还在 + 剩余有效期足够,复用
+			if task.file == pCommon.BlankString {
+				continue
+			}
+
+			if _, err := os.Stat(task.file); err != nil {
+				continue
+			}
+
+			if time.Unix(task.CreatedAt, 0).Add(exportTaskTTL).Sub(now) < exportReuseMinRemaining {
+				continue // 快过期了,重跑一份更稳
+			}
+
+			return task
+		default:
+			continue // 失败/取消/中断/过期:允许重新导出
+		}
+	}
+
+	return nil
+}
+
+// 将导出任务快照写入到数据库中
+func (svc *ExportService) persist(task *ExportTask) {
+	if svc.dataAccessor == nil {
+		return
+	}
+
+	row := &dataobject.TExportTask{
+		TaskID: task.TaskID, ComCode: task.ComCode, Owner: task.Owner,
+		TurnID: task.TurnID, Kind: task.Kind, From: task.From, To: task.To, MaxRows: task.MaxRows,
+		Status: string(task.Status), Stage: string(task.Stage), Progress: task.Progress,
+		TotalRows: task.TotalRows, Written: task.Written, Bytes: task.Bytes,
+		Truncated: task.Truncated, FileName: task.FileName, Error: task.Error,
+		CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt, FinishedAt: task.FinishedAt,
+	}
+
+	if err := svc.dataAccessor.SaveExportTask(row); err != nil {
+		logging.LogWarnF("export service: persist task failed,task=%s,error=%s\", task.TaskID, err.Error()")
+	}
 }

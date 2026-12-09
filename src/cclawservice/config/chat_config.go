@@ -42,7 +42,8 @@ type ChatConfig struct {
 	}
 
 	Chat struct {
-		Mode cCommon.PlanMode // 聊天的模式
+		MaxRoutines int              // 每个用户最大的并发数
+		Mode        cCommon.PlanMode // 聊天的模式
 
 		/**
 		# sessionRecord: 会话记录开关(阶段1双写)。
@@ -57,13 +58,14 @@ type ChatConfig struct {
 
 	// 协商参数,来自于ini配置文件
 	Negotiation struct {
-		Rounds          int    // 协商轮次上限,0 表示直接强制单轮
-		ArgRetry        int    // 校验失败回灌次数
-		ArgTimeout      int    // 协商总超时
-		RequireApproval bool   // 是否需要审批
-		ApprovalTimeout int    // 审批等待的时间,unit=second
-		Hint            bool   // 是否注入启发式提示
-		Model           string // 预留:协商用更便宜的模型
+		Rounds                        int    // 协商轮次上限,0 表示直接强制单轮
+		ArgRetry                      int    // 校验失败回灌次数
+		ArgTimeout                    int    // 协商总超时
+		RequireApproval               bool   // 是否需要审批
+		ApprovalPendingAbandonTimeout int    // 未审批pending状态最大等待时长
+		ApprovalTimeout               int    // 审批等待的时间,unit=second
+		Hint                          bool   // 是否注入启发式提示
+		Model                         string // 预留:协商用更便宜的模型
 
 		ProjectDir string // 指定项目目录
 	}
@@ -104,6 +106,7 @@ func LoadChatConfig(helper *pConfig.ConfigurationHelper) (ChatConfig, error) {
 	c.ToolRule.DenyRoots = pCommon.SplitStringEx(stringList, ",")
 
 	// chat configuration
+	c.Chat.MaxRoutines, _ = helper.GetIntValueDefault("chat", "maxRoutines", 2)
 	planMode, _ := helper.GetStringValueDefault("chat", "mode", string(cCommon.PlanModeOff))
 	c.Chat.Mode = cCommon.ParsePlanMode(planMode)
 	c.Chat.SessionRecord, _ = helper.GetBoolValueDefault("chat", "sessionRecord", false)
@@ -112,6 +115,7 @@ func LoadChatConfig(helper *pConfig.ConfigurationHelper) (ChatConfig, error) {
 	c.Negotiation.ArgRetry, _ = helper.GetIntValueDefault("negotiation", "argRetry", 1)
 	c.Negotiation.ArgTimeout, _ = helper.GetIntValueDefault("negotiation", "argTimeout", 20)
 	c.Negotiation.RequireApproval, _ = helper.GetBoolValueDefault("negotiation", "requireApproval", false)
+	c.Negotiation.ApprovalPendingAbandonTimeout, _ = helper.GetIntValueDefault("negotiation", "approvalPendingAbandonTimeout", 60)
 	c.Negotiation.ApprovalTimeout, _ = helper.GetIntValueDefault("negotiation", "approvalTimeout", 120)
 	c.Negotiation.Model, _ = helper.GetStringValueDefault("negotiation", "model", "")
 	c.Negotiation.ProjectDir, _ = helper.GetStringValueDefault("negotiation", "projectDir", "")

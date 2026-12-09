@@ -63,12 +63,12 @@ func TestErrorCodeContract(t *testing.T) {
 		{"agent.workspace", AgentWorkspaceKind, wantAgentBase + 4, http.StatusOK},
 		// agent.internal 不对外暴露业务码(Code=0),响应由 controller 回退平台通用内部错误码。
 		{"agent.internal", AgentInternalKind, 0, http.StatusInternalServerError},
-		// 聊天域:4601..4625(独立 4600 段,自 +1 起)
+		// 聊天域:4601..4626(独立 4600 段,自 +1 起)
 		{"chat.parameter", ChatParameterKind, wantChatBase + 1, http.StatusBadRequest},
 		{"chat.agent_not_found", ChatAgentNotFoundKind, wantChatBase + 2, http.StatusNotFound},
 		{"chat.llm", ChatLLMKind, wantChatBase + 3, http.StatusBadGateway},
 		{"chat.canceled", ChatCanceledKind, wantChatBase + 4, 0},
-		{"chat.not_active", ChatNotActiveKind, wantChatBase + 5, http.StatusBadRequest},
+		{"chat.not_active", ChatNotActiveKind, wantChatBase + 5, http.StatusConflict},
 		{"chat.busy", ChatBusyKind, wantChatBase + 6, http.StatusServiceUnavailable},
 		{"chat.server_busy", ChatServerBusyKind, wantChatBase + 7, http.StatusServiceUnavailable},
 		{"chat.tool_loop", ChatToolLoopKind, wantChatBase + 8, http.StatusBadGateway},
@@ -81,14 +81,19 @@ func TestErrorCodeContract(t *testing.T) {
 		{"chat.llm.rate_limit", ChatLLMRateLimitKind, wantChatBase + 15, http.StatusTooManyRequests},
 		{"chat.llm.content_filter", ChatLLMContentFilterKind, wantChatBase + 16, http.StatusBadGateway},
 		{"harness.agent_file_unavailable", AgentFileUnavailableKind, wantChatBase + 17, http.StatusOK},
-		{"harness.tool_arg_invalid", ToolArgInvalidKind, wantChatBase + 18, http.StatusOK},
-		{"harness.sandbox_executor", SandboxExecutorKind, wantChatBase + 19, http.StatusOK},
-		{"chat.tool_loop_guard", ChatToolLoopGuardKind, wantChatBase + 20, http.StatusBadGateway},
-		{"harness.tool_loop_exceeded", ToolLoopExceededKind, wantChatBase + 21, http.StatusOK},
-		{"harness.tool_execution_mis_matched", ToolExecutionMisMatchedKind, wantChatBase + 22, http.StatusOK},
-		{"harness.tool_execution_config", ToolExecutionConfigKind, wantChatBase + 23, http.StatusOK},
-		{"harness.chat_response_too_large", ChatResponseTooLargeKind, wantChatBase + 24, http.StatusOK},
-		{"session.ownership", SessionOwnershipConflictKind, wantChatBase + 25, http.StatusOK},
+
+		// ---- 4618..4626:顺序以 error_harness.go 的 const 声明为准 ----
+		// 这 9 个码曾被 iota 顺序变更整体后移过(前端按 code 分支会错位),
+		// 现在 const 改为显式数值,这里逐一对齐;后续新增只能占用 4627 起。
+		{"harness.tool_execution_config", ToolExecutionConfigKind, wantChatBase + 18, http.StatusOK},
+		{"harness.tool_arg_invalid", ToolArgInvalidKind, wantChatBase + 19, http.StatusOK},
+		{"harness.sandbox_executor", SandboxExecutorKind, wantChatBase + 20, http.StatusOK},
+		{"chat.tool_loop_guard", ChatToolLoopGuardKind, wantChatBase + 21, http.StatusBadGateway},
+		{"harness.tool_loop_exceeded", ToolLoopExceededKind, wantChatBase + 22, http.StatusOK},
+		{"harness.tool_execution_mis_matched", ToolExecutionMisMatchedKind, wantChatBase + 23, http.StatusOK},
+		{"harness.tool_execution_no_result", ToolExecutionNoResultKind, wantChatBase + 24, http.StatusOK},
+		{"harness.chat_response_too_large", ChatResponseTooLargeKind, wantChatBase + 25, http.StatusOK},
+		{"session.ownership", SessionOwnershipConflictKind, wantChatBase + 26, http.StatusOK},
 	}
 
 	for _, c := range cases {

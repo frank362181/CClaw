@@ -9,6 +9,7 @@ package dataobject
 
 type TNegotiationProbe struct {
 	Id         int64  `gorm:"column:id;primaryKey" json:"Id"`
+	ComCode    string `gorm:"column:com_code" json:"ComCode"`
 	NegID      string `gorm:"column:neg_id" json:"NegID"`
 	SessionId  string `gorm:"column:session_id" json:"SessionId"`
 	TurnId     string `gorm:"column:turn_id" json:"TurnId"`
@@ -32,6 +33,7 @@ func (TNegotiationProbe) TableName() string { return "t_negotiation_probe" }
 
 type TApproval struct {
 	Id        int64  `gorm:"column:id;primaryKey" json:"Id"`
+	ComCode   string `gorm:"column:com_code" json:"ComCode"`
 	NegID     string `gorm:"column:neg_id" json:"NegId"`
 	SessionId string `gorm:"column:session_id" json:"SessionId"`
 	TurnId    string `gorm:"column:turn_id" json:"TurnId"`
@@ -63,3 +65,30 @@ type TApproval struct {
 }
 
 func (TApproval) TableName() string { return "t_approval" }
+
+// TExportTask 导出任务持久化视图(与 service.ExportTask 的导出字段一一对应)
+type TExportTask struct {
+	TaskID    string `gorm:"column:task_id;primaryKey" json:"TaskID"`
+	ComCode   string `gorm:"column:com_code;index" json:"ComCode"`
+	Owner     string `gorm:"column:owner;index" json:"Owner"`
+	TurnID    string `gorm:"column:turn_id" json:"TurnID"`
+	Kind      string `gorm:"column:kind" json:"Kind"`
+	From      int64  `gorm:"column:from_ts" json:"From"`
+	To        int64  `gorm:"column:to_ts" json:"To"`
+	MaxRows   int64  `gorm:"column:max_rows" json:"MaxRows"`
+	Status    string `gorm:"column:status;index" json:"Status"`
+	Stage     string `gorm:"column:stage" json:"Stage"`
+	Progress  int    `gorm:"column:progress" json:"Progress"`
+	TotalRows int64  `gorm:"column:total_rows" json:"TotalRows"`
+	Written   int64  `gorm:"column:written" json:"Written"`
+	Bytes     int64  `gorm:"column:bytes" json:"Bytes"`
+	Truncated bool   `gorm:"column:truncated" json:"Truncated"`
+	FileName  string `gorm:"column:file_name" json:"FileName"`
+	Error     string `gorm:"column:error" json:"Error"`
+
+	CreatedAt  int64 `gorm:"column:created_at" json:"CreatedAt"`
+	UpdatedAt  int64 `gorm:"column:updated_at" json:"UpdatedAt"`
+	FinishedAt int64 `gorm:"column:finished_at" json:"FinishedAt"`
+}
+
+func (t *TExportTask) TableName() string { return "t_export_task" }

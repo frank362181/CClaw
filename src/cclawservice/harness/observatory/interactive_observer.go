@@ -21,18 +21,6 @@ import (
 	"my.favorite/platformutility/logging"
 )
 
-const (
-	retentionDaemonName = "disgnostic_cleaner_daemon"
-
-	sinkTimeout      = 200 * time.Millisecond
-	outHeadMaxRunes  = 200
-	maxReasonRunes   = 380
-	maxPathRunes     = 200
-	sensitiveRuleTag = "sensitive"
-
-	maxObservabilityLabels = 8 // 单个指标允许最大的标签数:防误用造成高基数
-)
-
 type IInteractiveObserver interface {
 	onNegotiate(e NegotiationEvent)
 	onProbe(e ProbeEvent)
@@ -42,6 +30,7 @@ type IInteractiveObserver interface {
 	maskText(input string) string
 	maskPath(path string) string
 	maskLog(input string) string
+	maskForDB(input string) string
 
 	counter(name string, labels map[string]any)
 	histogram(name string, labels map[string]any)
@@ -58,6 +47,7 @@ func (*NopInteractiveObserver) onApprove(e ApprovalEvent)                    {}
 func (*NopInteractiveObserver) maskText(input string) string                 { return input }
 func (*NopInteractiveObserver) maskPath(path string) string                  { return path }
 func (*NopInteractiveObserver) maskLog(input string) string                  { return input }
+func (*NopInteractiveObserver) maskForDB(input string) string                { return input }
 func (*NopInteractiveObserver) counter(name string, labels map[string]any)   {}
 func (*NopInteractiveObserver) histogram(name string, labels map[string]any) {}
 func (*NopInteractiveObserver) startRetentionCleaner()                       {}
@@ -119,6 +109,7 @@ func (i *InteractiveObserver) onProbe(e ProbeEvent) {
 	}).Observe(float64(e.ElapsedMs))
 
 	row := dataobject.TNegotiationProbe{
+		ComCode:    e.ComCode,
 		NegID:      e.NegID,
 		TurnId:     common.NormalizeCompactId(e.TurnID),
 		SessionId:  e.SessionID,
@@ -162,7 +153,7 @@ func (i *InteractiveObserver) onDeny(e DenyEvent) {
 	pathDigest, pathMasked := pCommon.BlankString, pCommon.BlankString
 	if trimmed := strings.TrimSpace(e.Path); trimmed != pCommon.BlankString {
 		pathDigest = hash.Sha256Ex(trimmed)
-		pathMasked = i.masker.MaskPath(trimmed)
+		pathMasked = i.masker.MaskPahForDB(trimmed)
 	}
 
 	if e.Sensitive {
@@ -172,6 +163,7 @@ func (i *InteractiveObserver) onDeny(e DenyEvent) {
 	}
 
 	row := &dataobject.TApproval{
+		ComCode:     e.ComCode,
 		NegID:       e.NegID,
 		TurnId:      common.NormalizeCompactId(e.TurnID),
 		SessionId:   e.SessionID,
@@ -215,9 +207,11 @@ func (i *InteractiveObserver) onApprove(e ApprovalEvent) {
 	}
 
 	row := &dataobject.TApproval{
+		ComCode:      e.ComCode,
 		NegID:        e.NegID,
 		SessionId:    e.SessionID,
 		TurnId:       common.NormalizeCompactId(e.TurnID),
+		Attempt:      e.Attempt, // 保持与onDeny,onProbe,Plan等对齐
 		Sender:       e.Sender,
 		Kind:         e.Kind,
 		Stage:        e.Stage,
@@ -252,25 +246,21 @@ func (i *InteractiveObserver) maskLog(input string) string {
 	return i.masker.MaskLog(input)
 }
 
+func (i *InteractiveObserver) maskForDB(input string) string {
+	if i.masker == nil {
+		return input
+	}
+
+	return i.masker.MaskForDB(input)
+}
+
 func (i *InteractiveObserver) counter(name string, labels map[string]any) {
 	metrics.GetMetricsRepo().Counter(name, sanitizeLabels(labels, pCommon.BlankString)).Inc()
-
-	//metrics.GetMetricsRepo().Counter(name, metrics.Labels{
-	//	"stage":  pCommon.Value2String(labels["stage"]),
-	//	"tool":   pCommon.Value2String(labels["tool"]),
-	//	"result": pCommon.Value2String(labels["result"]),
-	//}).Inc()
 }
 
 func (i *InteractiveObserver) histogram(name string, labels map[string]any) {
 	value := pCommon.String2Float64(pCommon.Value2String(labels["ElapseMs"]))
 	metrics.GetMetricsRepo().Histogram(name, sanitizeLabels(labels, "ElapseMs")).Observe(value)
-
-	//metrics.GetMetricsRepo().
-	//	Histogram(name, metrics.Labels{
-	//		"stage": pCommon.Value2String(labels["stage"]),
-	//		"tool":  pCommon.Value2String(labels["tool"]),
-	//	}).Observe(pCommon.String2Float64(pCommon.Value2String(labels["ElapseMs"])))
 }
 
 func (i *InteractiveObserver) startRetentionCleaner() {
@@ -300,7 +290,7 @@ func (i *InteractiveObserver) startRetentionCleaner() {
 	})
 
 	if err != nil {
-		logging.LogWarnF("diagnostic: retention cleaner start failed: name=%s,error = %s", err.Error())
+		logging.LogWarnF("diagnostic: retention cleaner start failed: name=%s,error = %s", retentionDaemonName, err.Error())
 	}
 }
 
@@ -312,18 +302,21 @@ func (i *InteractiveObserver) sweep() {
 		logging.LogWarnF("diagnostic: delete probes failed,error = %s", err.Error())
 	} else if n > 0 {
 		logging.LogInfoF("diagnostic: purge probes,rows=%d,before=%d", n, probeBefore)
-		metrics.GetMetricsRepo().Counter("retention_purged_total", metrics.Labels{"table": "t_negotiation_probe"}).Add(n)
+		metrics.GetMetricsRepo().Counter("obs_retention_purged_total", metrics.Labels{"table": "t_negotiation_probe"}).Add(n)
 	}
 
-	// 未决策的审批行:先告警
+	// 未决策的审批行:先告警(积压的是瞬间的水位,用Gauge)
 	pendingBefore := now - int64(time.Duration(i.privacyConfig.PendingAlertHours)*time.Hour/time.Second)
 	if n, err := i.accessor.CountPendingApprovals(pendingBefore); err != nil {
 		logging.LogWarnF("diagnostic: pending approvals failed,error=%s", err.Error())
-	} else if n > 0 {
+	} else {
 		metrics.GetMetricsRepo().
-			Counter("pending_approvals_total", metrics.Labels{"table": "t_approval"}).
-			Add(n)
-		logging.LogWarnF("diagnostic: pending approvals exceed %dh,count=%d", i.privacyConfig.PendingAlertHours, n)
+			Gauge("obs_pending_approvals", metrics.Labels{"table": "t_approval"}).
+			Set(n) // 确保水位回落
+
+		if n > 0 {
+			logging.LogWarnF("diagnostic: pending approvals exceed %dh,count=%d", i.privacyConfig.PendingAlertHours, n)
+		}
 	}
 
 	approvalBefore := now - int64(i.privacyConfig.ApprovalRetentionDays)*24*60*60
@@ -332,33 +325,7 @@ func (i *InteractiveObserver) sweep() {
 	} else if n > 0 {
 		logging.LogInfoF("diagnostic: purge approval rows=%d,before=%d", n, approvalBefore)
 		metrics.GetMetricsRepo().
-			Counter("retention_purged_total", metrics.Labels{"table": "t_approval"}).
+			Counter("obs_retention_purged_total", metrics.Labels{"table": "t_approval"}).
 			Add(n)
 	}
-}
-
-func sanitizeLabels(labels map[string]any, excludeKey string) metrics.Labels {
-	if len(labels) == 0 {
-		return nil
-	}
-
-	out := make(metrics.Labels, len(labels))
-	for key, value := range labels {
-		name := strings.TrimSpace(key)
-		if name == pCommon.BlankString || name == excludeKey {
-			continue
-		}
-
-		if len(out) >= maxObservabilityLabels {
-			break
-		}
-
-		out[name] = pCommon.Value2String(value)
-	}
-
-	if len(out) == 0 {
-		return nil
-	}
-
-	return out
 }

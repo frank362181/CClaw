@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/logging"
 	memoryCommon "my.favorite/platformutility/memory_db/common"
 )
@@ -21,6 +22,13 @@ const (
 
 	loginFailKeyPrefix  = "login_fail_"
 	loginLocalKeyPrefix = "login_lock_"
+
+	LoginIPFailWindow   = 15 * time.Minute // IP登录超过失败上限后的窗口期
+	LoginIPMaxFailures  = 30
+	LoginIPLockDuration = 15 * time.Minute
+
+	loginIPFailKeyPrefix  = "login_fail_ip_"
+	loginIPLocalKeyPrefix = "login_lock_ip_"
 )
 
 type ThrottleService struct {
@@ -33,6 +41,16 @@ func NewThrottleService(memoryDB memoryCommon.IMemoryDB) *ThrottleService {
 	}
 }
 
+func (service *ThrottleService) IsIPLocked(ip string) bool {
+	ip = strings.TrimSpace(ip)
+	if service.memoryDB == nil || ip == pCommon.BlankString {
+		return false
+	}
+
+	_, err := service.memoryDB.Get(loginIPLocalKeyPrefix + ip)
+	return err == nil
+}
+
 // IsLocked 账号当前是否锁定（锁定键存在即锁定）。存储故障按未锁定处理(fail-open)
 func (service *ThrottleService) IsLocked(userName string) bool {
 	if service.memoryDB == nil {
@@ -42,6 +60,22 @@ func (service *ThrottleService) IsLocked(userName string) bool {
 	_, err := service.memoryDB.Get(loginLocalKeyPrefix + strings.ToLower(strings.TrimSpace(userName)))
 
 	return err == nil
+}
+
+func (service *ThrottleService) RecordIPFailures(ip string) {
+	ip = strings.TrimSpace(ip)
+	if service.memoryDB == nil || ip == pCommon.BlankString {
+		return
+	}
+
+	val, err := service.memoryDB.IncrementWithExpiration(loginIPFailKeyPrefix+ip, 1, LoginIPFailWindow)
+	if err != nil {
+		return
+	}
+
+	if val >= LoginIPMaxFailures {
+		_ = service.memoryDB.Set(loginLocalKeyPrefix+ip, "1", LoginIPLockDuration)
+	}
 }
 
 // RecordFailure 记录一次失败：达到阈值则锁定，原子性操作，多实例安全
@@ -69,4 +103,17 @@ func (service *ThrottleService) Reset(userName string) {
 
 	uName := strings.ToLower(strings.TrimSpace(userName))
 	_, _ = service.memoryDB.Delete(loginFailKeyPrefix+uName, loginLocalKeyPrefix+uName)
+}
+
+func (service *ThrottleService) ResetIP(ip string) {
+	if service.memoryDB == nil {
+		return
+	}
+
+	ip = strings.TrimSpace(ip)
+	if ip == pCommon.BlankString {
+		return
+	}
+
+	_, _ = service.memoryDB.Delete(loginIPFailKeyPrefix+ip, loginLocalKeyPrefix+ip)
 }

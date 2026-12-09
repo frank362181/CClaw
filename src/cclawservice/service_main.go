@@ -16,10 +16,12 @@ import (
 	ginSwagger "github.com/swaggo/gin-swagger"
 	selfconfig "my.favorite/cclawservice/config"
 	selfController "my.favorite/cclawservice/controller"
+	exception2 "my.favorite/cclawservice/exception"
 	hCommon "my.favorite/cclawservice/harness/common"
 	"my.favorite/cclawservice/harness/ctxmgr"
 	"my.favorite/cclawservice/harness/observatory"
 	selfInterceptor "my.favorite/cclawservice/interceptor"
+	"my.favorite/cclawservice/model/dataaccessor"
 	"my.favorite/cclawservice/model/repo"
 	"my.favorite/cclawservice/runtime"
 	"my.favorite/cclawservice/service"
@@ -48,12 +50,14 @@ type ServiceMain struct {
 	configFileName string
 	configHelper   *config.ConfigurationHelper
 	serviceConfig  selfconfig.ServiceConfig // 服务本身的配置
+	chatConfig     selfconfig.ChatConfig
 	privacyConfig  selfconfig.PrivacyConfig // 服务本身的隐私配置信息
 	storageConfig  config.DataStorageConfig // 服务所需的存储配置信息
 
 	//web服务
 	baseRouter     *webbase.BaseRouter
 	observatorySvc *service.ObservabilityService
+	exportSvc      *service.ExportService
 
 	//数据读写相关，RDB,Redis等
 	database core.IBaseDatabase
@@ -141,7 +145,12 @@ func (m *ServiceMain) Init() error {
 	m.observatorySvc, err = service.GetObservatoryService(m.database)
 	if err != nil {
 		logging.LogErrorF("failed to create observatory service,err:%s", err.Error())
-		return exception.WebServerErrEx2("failed to get observatory service,error:%s", err.Error())
+		return exception2.RuntimeKind.Newf("failed to get observatory service,error:%s", err.Error())
+	}
+	m.exportSvc, err = service.GetExportService(m.database)
+	if err != nil {
+		logging.LogErrorF("failed to create observatory service,err:%s", err.Error())
+		return exception2.RuntimeKind.Newf("failed to get observatory service,error:%s", err.Error())
 	}
 
 	m.setGlobalFilter()
@@ -154,24 +163,40 @@ func (m *ServiceMain) Init() error {
 	m.setupSwaggerController()
 
 	observatory.RegisterObservatory(m.database, m.privacyConfig)
-	observatory.StartRetentionCleaner()                             // 启动diagnostic 清理daemon
-	service.GetExportService(m.observatorySvc).StartExportCleaner() // 导出任务/文件,24h TTL清理
+	//收敛崩溃/重启遗留的pending审批行
+	if obsAccessor, accErr := dataaccessor.GetObservabilityAccessor(m.database); accErr == nil && obsAccessor != nil {
+		now := pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
+		cutoff := now - int64(m.chatConfig.Negotiation.ApprovalPendingAbandonTimeout)*60
+		if n, abandonErr := obsAccessor.FailStagePending(cutoff, string(observatory.ApprovalDecisionInterrupted)); abandonErr != nil {
+			logging.LogWarnF("[Init] converge stale pending approvals failed: %s", abandonErr.Error())
+		} else if n > 0 {
+			observatory.OnCounter("obs_pending_abandon_total", map[string]any{"table": "t_approval"})
+			logging.LogInfoF("[Init] converged %d stale pending approvals (older than %d min)", n, m.chatConfig.Negotiation.ApprovalPendingAbandonTimeout)
+		}
+	}
+
+	// 启动清理残留所需的daemon
+	observatory.StartRetentionCleaner() // 启动diagnostic 清理daemon
+	m.exportSvc.StartExportCleaner()    // 导出任务/文件,24h TTL清理
 
 	return nil
 }
 
 func (m *ServiceMain) SetupHealthController() error {
-	err := m.baseRouter.SetupController(
-		webbase.HttpMethodGet,
-		cCommon.RelativeHealthUrl,
-		selfController.GetProjectHealthController(m.version, map[string]func() error{
-			"db_detector":    m.database.Ping,
-			"redis_detector": m.memoryDB.PingMemoryDb,
-		}).Health,
-	)
+	healthController := selfController.GetProjectHealthController(m.version, map[string]func() error{
+		"db_detector":    m.database.Ping,
+		"redis_detector": m.memoryDB.PingMemoryDb,
+	})
+
+	err := m.baseRouter.SetupController(webbase.HttpMethodGet, cCommon.RelativeHealthUrl, healthController.Health)
 	if err != nil {
 		logging.LogErrorF("[SetupHealthController] failed to setup health controller,err:%s", err.Error())
 		return exception.WebServerErrEx2("failed to setup health controller,error:%s", err.Error())
+	}
+
+	// 兼容 /api/k8s等
+	if err = m.baseRouter.SetupController(webbase.HttpMethodGet, cCommon.BasePath+cCommon.RelativeHealthUrl, healthController.Health); err != nil {
+		logging.LogWarnF("[SetupHealthController] register %s alias failed:%s", cCommon.BasePath+cCommon.RelativeHealthUrl, err.Error())
 	}
 
 	return nil
@@ -251,15 +276,15 @@ func (m *ServiceMain) SetupAgentController() error {
 
 func (m *ServiceMain) SetupChatController() error {
 	// 获取聊天的配置信息
-	chattingConfig, _ := selfconfig.LoadChatConfig(m.configHelper)
+	m.chatConfig, _ = selfconfig.LoadChatConfig(m.configHelper)
 
 	// 获取拦截器、filter
 	interceptors := interceptor.GetInterceptors()
 
 	// 工具执行的配置规则
-	toolRules := core2.GetToolConfigRules(chattingConfig)
-	chatService := service.GetChattingService(m.database, chattingConfig, m.agentRepo, toolRules)
-	chatController := selfController.GetChatController(chatService, m.concurrent)
+	toolRules := core2.GetToolConfigRules(m.chatConfig)
+	chatService := service.GetChattingService(m.database, m.chatConfig, m.agentRepo, toolRules)
+	chatController := selfController.GetChatController(m.chatConfig, chatService, m.concurrent)
 
 	urlFunMap := make(map[string]gin.HandlerFunc)
 	urlFunMap[cCommon.RelativeChatUrl] = chatController.Chat
@@ -278,7 +303,7 @@ func (m *ServiceMain) SetupChatController() error {
 	}
 
 	// 注册metrics,diagnostic
-	observatoryController := selfController.GetObservabilityController(m.observatorySvc)
+	observatoryController := selfController.GetObservabilityController(m.exportSvc, m.observatorySvc)
 	observatoryUrlFuncMap := map[string]gin.HandlerFunc{
 		cCommon.RelativeDiagnosticUrl:             observatoryController.Diagnostic,
 		cCommon.RelativeDiagnosticTaskExportUrl:   observatoryController.DiagnosticExportStart,
@@ -446,10 +471,13 @@ func (m *ServiceMain) setupApiFilters() bool {
 }
 
 func (m *ServiceMain) setupSwaggerController() {
-	if m.serviceConfig.Server.SwaggerEnabled {
-		err := m.baseRouter.SetupController(webbase.HttpMethodGet, "/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
-		if err != nil {
-			logging.LogWarnF("[setGlobalFilterAndSwagger], failed to setup swagger controller,err:%s", err.Error())
-		}
+	if !m.serviceConfig.Server.SwaggerEnabled {
+		logging.LogInfoF("[SetupSwaggerController] Swagger is disabled by config")
+		return
+	}
+
+	err := m.baseRouter.SetupController(webbase.HttpMethodGet, "/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	if err != nil {
+		logging.LogWarnF("[setGlobalFilterAndSwagger], failed to setup swagger controller,err:%s", err.Error())
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"my.favorite/platformutility/common"
 	"my.favorite/platformutility/common/hash"
+	"my.favorite/platformutility/logging"
 	common2 "my.favorite/platformutility/memory_db/common"
 	"my.favorite/platformutility/webbase/middleware/basic"
 )
@@ -77,19 +78,20 @@ func (sf *SecurityFilter) DoFilter() gin.HandlerFunc {
 		requestInfo := basic.GetBaseRequester().GetOrCreateRequestInfo(c)
 		// whether security checking or not
 		if sf.needSecurity(requestInfo) {
-			// 1 replay attach
-			if sf.replayAttackNonce(requestInfo) {
-				basic.GetBaseResponser().AbortWithError(c, http.StatusForbidden, basic.ConstNonceInvalid, basic.ConstNonceInvalidMsg, nil)
-				return
-			}
-
-			////1 replay attack
+			////1 replay attack,时间窗口
 			//if sf.replayAttackTimestamp(requestInfo.QueryTimestamp) {
 			//	basic.GetBaseResponser().AbortWithError(c, http.StatusForbidden, basic.ConstTimeGapOverflow, basic.ConstTimeGapOverflowMsg, nil)
 			//	return
 			//}
 			//
-			//// 3. 对内容进行signature判断
+
+			// 2 replay attach,对NONCE去重
+			if sf.replayAttackNonce(requestInfo) {
+				basic.GetBaseResponser().AbortWithError(c, http.StatusForbidden, basic.ConstNonceInvalid, basic.ConstNonceInvalidMsg, nil)
+				return
+			}
+
+			//// 3. 对内容进行signature判断 + 2 MB 上限
 			//ok, err := sf.antiTampering(requestInfo, c)
 			//if ok {
 			//	if _, ok2 := errors.AsType[*http.MaxBytesError](err); ok2 {
@@ -148,21 +150,22 @@ func (sf *SecurityFilter) replayAttackNonce(r *basic.RequestInfo) bool {
 		return true
 	}
 
-	if sf.memoryDb != nil {
-		// 2. 原子「检查并写入」（SET key val NX EX）：一次往返完成防重放，且无竞态。
-		//    ok=true  → nonce 首次使用，写入成功 → 放行
-		//    ok=false → nonce 在过期窗口内已使用过 → 拦截
-		nonceKey := basic.NonceKeyPrefix + "_" + tempNonce //Nonce在redis中的key
-		ok, err := sf.memoryDb.SetNX(nonceKey, tempNonce, time.Duration(basic.MemoryNonceExpiredTime)*time.Second)
-		if err != nil {
-			// Redis 异常时放行（fail-open，与原有 GET 报错时行为一致）
-			return false
-		}
-		return !ok
+	if sf.memoryDb == nil {
+		return true // 无存储 = 无法防重放 -> 拒绝
 	}
 
-	// memory db不可用，视为无法验证Nonce->拒绝
-	return true
+	// 原子「检查并写入」（SET key val NX EX）：一次往返完成防重放，且无竞态
+	//    ok=true  → nonce 首次使用，写入成功 → 放行
+	//    ok=false → nonce 在过期窗口内已使用过 → 拦截
+	nonceKey := basic.NonceKeyPrefix + "_" + tempNonce //Nonce在redis中的key
+	ok, err := sf.memoryDb.SetNX(nonceKey, tempNonce, time.Duration(basic.MemoryNonceExpiredTime)*time.Second)
+	if err != nil {
+		// Redis异常时拒绝,安全优先
+		logging.LogErrorF("[SecurityFilter] nonce store unavailable,reject request:%s", err.Error())
+		return true
+	}
+
+	return !ok
 }
 
 func (sf *SecurityFilter) antiTampering(r *basic.RequestInfo, c *gin.Context) (bool, error) {

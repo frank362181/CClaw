@@ -20,6 +20,7 @@ import (
 	"my.favorite/platformutility/common/hash"
 	databaseCore "my.favorite/platformutility/database/core"
 	"my.favorite/platformutility/exception"
+	"my.favorite/platformutility/logging"
 	memoryDbCommon "my.favorite/platformutility/memory_db/common"
 	"my.favorite/platformutility/webbase/middleware/basic"
 	baseService "my.favorite/platformutility/webbase/middleware/service"
@@ -80,7 +81,7 @@ func GetLoginService(memoryDB memoryDbCommon.IMemoryDB, db databaseCore.IBaseDat
 // sessionRefreshDivisor 滑动窗口除数:仅当 距上次活跃 ≥ idleTTL/divisor 才写 Redis Refresh。
 const sessionRefreshDivisor = 3
 
-func (service *LoginService) Login(username, password string) (*request.LoginSession, error) {
+func (service *LoginService) Login(username, password, clientIP string) (*request.LoginSession, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
 	if username == "" || password == "" {
 		return nil, myException.LoginParameterKind.New("user or password is empty")
@@ -92,9 +93,16 @@ func (service *LoginService) Login(username, password string) (*request.LoginSes
 		return nil, myException.UserPasswordUnmatchKind.New("account locked")
 	}
 
+	// 2. IP 检查
+	if service.throttleService.IsIPLocked(clientIP) {
+		logging.LogErrorF("[loginService] ip locked, user=%s,ip=%s", username, clientIP)
+		return nil, myException.UserPasswordUnmatchKind.New("ip locked")
+	}
+
 	user, err := service.dbAccessor.GetUserByNameAndPassword(username, password)
 	if err != nil {
 		service.throttleService.RecordFailure(username)
+		service.throttleService.RecordIPFailures(clientIP)
 		if errors.Is(err, exception.UnMatchError) {
 			// 统一收敛为 凭据无效,不向 controller 暴露底层细节(且不区分"账号不存在/禁用",防枚举)
 			return nil, myException.UserPasswordUnmatchKind.New("credential unmatch")
@@ -104,11 +112,13 @@ func (service *LoginService) Login(username, password string) (*request.LoginSes
 
 	if user == nil || user.Deleted || user.Disabled {
 		service.throttleService.RecordFailure(username)
+		service.throttleService.RecordIPFailures(clientIP)
 		return nil, myException.UserPasswordUnmatchKind.New("account not found or unavailable")
 	}
 
 	// 成功登录
 	service.throttleService.Reset(username)
+	service.throttleService.Reset(clientIP)
 	token, err := hash.GenerateRandomString()
 	if err != nil {
 		return nil, err

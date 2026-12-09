@@ -102,6 +102,7 @@ type TurnTiming struct {
 
 // ProbeEvent 协商探测事件
 type ProbeEvent struct {
+	ComCode    string
 	NegID      string // 协商唯一编号
 	SessionID  string
 	TurnID     string
@@ -135,6 +136,7 @@ type NegotiationEvent struct {
 
 // ApprovalEvent 审批事件
 type ApprovalEvent struct {
+	ComCode   string
 	NegID     string
 	SessionID string
 	TurnID    string
@@ -154,6 +156,7 @@ type ApprovalEvent struct {
 
 // DenyEvent 权限拒绝审计事件:tool_configured_rule / executeOne发出
 type DenyEvent struct {
+	ComCode   string
 	NegID     string
 	Attempt   int
 	TurnID    string

@@ -362,6 +362,7 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 					}
 
 					observatory.OnDeny(observatory.DenyEvent{
+						ComCode:   observatory.ComCodeFrom(ctx),
 						NegID:     result.NegID,
 						Attempt:   attempt + 1,
 						TurnID:    input.TurnID,

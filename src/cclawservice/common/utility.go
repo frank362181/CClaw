@@ -148,6 +148,18 @@ func NewCompactId(prefix string) string {
 	return NormalizeCompactId(prefix + pCommon.GenerateUUID())
 }
 
+func NormalizeLimit(limit int, low, max int, lowDefault, maxDefault int) int {
+	if limit <= low {
+		limit = lowDefault
+	}
+
+	if limit > max {
+		limit = maxDefault
+	}
+
+	return limit
+}
+
 func NormalizeLocalTime(from, to int64, defaultSeconds int64) (int64, int64, error) {
 	if defaultSeconds <= 0 {
 		defaultSeconds = 24 * 60 * 60 * 1 // 默认是一天的提前时间

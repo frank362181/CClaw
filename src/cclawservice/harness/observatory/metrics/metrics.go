@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,15 +30,24 @@ const labelSeparator = "\x1f" // 内部 key 分隔符,避免与标签值冲突
 
 // 延迟直方图桶(毫秒)
 var (
-	bucketFastMs   = []float64{1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000}                                    // TTFT / 工具调用 耗时的bucket
-	latencyBuckets = []float64{25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000, 300000, 600000} // 回合 / 协商
-	bucketSizeRows = []float64{1, 2, 4, 8, 16, 32, 64}                                                               // sink 批量 / 导出行
+	bucketFastMs   = []float64{1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000}                                   // TTFT / 工具调用 耗时的bucket
+	bucketTurnMs   = []float64{100, 250, 500, 1000, 2500, 5000, 10000, 20000, 30000, 60000, 120000, 300000, 900000} // 回合 / 协商
+	bucketExportMs = []float64{500, 1000, 2500, 5000, 10000, 30000, 60000, 120000, 300000, 600000, 1800000}
+	bucketSizeRows = []float64{1, 2, 4, 8, 16, 32, 64} // sink 批量 / 导出行
+	latencyBuckets = bucketTurnMs
 )
 
 var bucketProfiles = map[string][]float64{
 	MetricLLMTTFSMs:           bucketFastMs,   // 首字节的bucket
 	MetricToolMs:              bucketFastMs,   // 工具调用的bucket
-	MetricDiagnosticSinkBatch: bucketSizeRows, //批量行数的bucket
+	MetricPersistLagMs:        bucketFastMs,   // 排队延迟
+	MetricFlushDurationMs:     bucketFastMs,   // 单次执行落库
+	MetricDiagnosticSinkBatch: bucketSizeRows, //批量行数
+	MetricLLMTotalMs:          bucketTurnMs,   // LLM 单次总耗时
+	MetricTurnTotalMs:         bucketTurnMs,   //  回合
+	MetricNegotiationMs:       bucketTurnMs,   // 协商
+	MetricApproveWaitMs:       bucketTurnMs,   //审批等待
+	MetricExportDurationMs:    bucketExportMs, // 导出(量级不同,单独一套)
 }
 
 type CounterSeries struct {
@@ -57,6 +67,7 @@ type Metrics struct {
 
 	counters   map[string]map[string]*CounterSeries // name -> labelKey -> series
 	histograms map[string]map[string]*HistogramSeries
+	gauges     map[string]map[string]*GaugeSeries // name -> LabelKey -> Series
 	helps      map[string]string
 }
 
@@ -64,12 +75,39 @@ var defaultIndicators = pCommon.GetSingleton(func() *Metrics {
 	return &Metrics{
 		counters:   make(map[string]map[string]*CounterSeries),
 		histograms: make(map[string]map[string]*HistogramSeries),
+		gauges:     make(map[string]map[string]*GaugeSeries),
 		helps:      make(map[string]string),
 	}
 }).Instance()
 
 func GetMetricsRepo() *Metrics {
 	return defaultIndicators
+}
+
+func (repo *Metrics) Gauge(name string, labels Labels) *GaugeSeries {
+	labelKey, _ := canonicalKey(labels)
+
+	repo.lock.RLock()
+	series := repo.gauges[name][labelKey]
+	repo.lock.RUnlock()
+
+	if series != nil {
+		return series
+	}
+
+	repo.lock.Lock()
+	defer repo.lock.Unlock()
+
+	if repo.gauges[name] == nil {
+		repo.gauges[name] = make(map[string]*GaugeSeries)
+	}
+
+	if series = repo.gauges[name][labelKey]; series == nil {
+		series = &GaugeSeries{}
+		repo.gauges[name][labelKey] = series
+	}
+
+	return series
 }
 
 func (repo *Metrics) Counter(name string, labels Labels) *CounterSeries {
@@ -137,14 +175,36 @@ func (repo *Metrics) Render() string {
 	defer repo.lock.RUnlock()
 
 	var builder strings.Builder
+	missing := make([]string, 0, 4)
+	writeHeader := func(name, metricType string) {
+		if help := helpOf(name); help != pCommon.BlankString {
+			_, _ = fmt.Fprintf(&builder, "# HELP %s %s\n", name, escapeHelp(help))
+		} else {
+			missing = append(missing, name) // 漏写 HELP
+		}
+
+		_, _ = fmt.Fprintf(&builder, "# TYPE %s %s\n", name, metricType)
+	}
 	counterNames := pCommon.SortSlice(repo.counters)
 	for _, name := range counterNames {
 		if strings.ContainsRune(name, '\x00') {
 			continue
 		}
 
-		_, _ = fmt.Fprintf(&builder, "# TYPE %s counter\n", name)
+		writeHeader(name, "counter")
 		for key, series := range repo.counters[name] {
+			if series == nil {
+				continue
+			}
+
+			_, _ = fmt.Fprintf(&builder, "%s%s %d\n", name, renderLabels(key), series.value.Load())
+		}
+	}
+
+	gaugeNames := pCommon.SortSlice(repo.gauges)
+	for _, name := range gaugeNames {
+		writeHeader(name, "gauge")
+		for key, series := range repo.gauges[name] {
 			if series == nil {
 				continue
 			}
@@ -155,7 +215,7 @@ func (repo *Metrics) Render() string {
 
 	histogramNames := pCommon.SortSlice(repo.histograms)
 	for _, name := range histogramNames {
-		_, _ = fmt.Fprintf(&builder, "# TYPE %s histogram\n", name)
+		writeHeader(name, "histogram")
 		for key, series := range repo.histograms[name] {
 			if series == nil {
 				continue
@@ -171,6 +231,14 @@ func (repo *Metrics) Render() string {
 		}
 	}
 
+	if len(missing) > 0 {
+		_, _ = fmt.Fprintf(&builder, "# HELP obs_metrics_help_missing_total %s\n", escapeHelp(helpTable["obs_metrics_help_missing_total"]))
+		_, _ = fmt.Fprintf(&builder, "# TYPE obs_metrics_help_missing_total counter\n")
+		for _, name := range missing {
+			_, _ = fmt.Fprintf(&builder, "obs_metrics_help_missing_total{metric=%q} 1\n", name)
+		}
+	}
+
 	return builder.String()
 }
 
@@ -179,7 +247,7 @@ func (repo *Metrics) Snapshot() map[string]float64 {
 	repo.lock.RLock()
 	defer repo.lock.RUnlock()
 
-	snapshot := make(map[string]float64, len(repo.counters)+len(repo.histograms))
+	snapshot := make(map[string]float64, len(repo.counters)+len(repo.histograms)+len(repo.gauges))
 
 	for name, seriesMap := range repo.counters {
 		if strings.ContainsRune(name, '\x00') {
@@ -187,6 +255,16 @@ func (repo *Metrics) Snapshot() map[string]float64 {
 		}
 
 		for key, series := range seriesMap {
+			if series == nil {
+				continue
+			}
+
+			snapshot[name+renderLabels(key)] = float64(series.value.Load())
+		}
+	}
+
+	for name, gaugeMap := range repo.gauges {
+		for key, series := range gaugeMap {
 			if series == nil {
 				continue
 			}
@@ -260,7 +338,9 @@ func renderLabels(key string) string {
 }
 
 func renderLabelsWithLE(key string, le float64) string {
-	pair := fmt.Sprintf(`le="%g"`, le)
+	// 用'f'确定格式,避免 1.8e+06这种科学计算法;+Inf仍输出标准写法
+	leText := strconv.FormatFloat(le, 'f', -1, 64)
+	pair := fmt.Sprintf(`le="%s"`, leText)
 	if key == pCommon.BlankString {
 		return "{" + pair + "}"
 	}

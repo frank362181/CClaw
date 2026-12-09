@@ -1,3 +1,7 @@
+/**
+* 对gorm DB的日志输出进行全局性的脱敏处理
+**/
+
 package dblogging
 
 import (
@@ -16,6 +20,10 @@ func GetDbLogger(levelStr string) logger.Interface {
 			LogLevel:                  getLoggingLevel(levelStr),
 			IgnoreRecordNotFoundError: true, //登录查无用户等“无记录”不再当错误刷屏
 			Colorful:                  false,
+
+			// 关键:SQL 里只输出 ? 占位符,不输出参数值
+			// 参数值一律通过业务日志(且必须过 日志内容脱敏) 体现
+			ParameterizedQueries: true, // 可以将其改成 false用于排查错误
 		},
 	)
 }

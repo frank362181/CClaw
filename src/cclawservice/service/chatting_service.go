@@ -235,20 +235,7 @@ func (s *ChattingService) Approve(negID, sender, turnId string, kind observatory
 	}
 
 	reply := security.ApprovalResponse{Approval: approved}
-	//now := pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
 	if !security.GetApprovalRegistry().Decide(sender, turnId, kind, reply) {
-		//observatory.OnApprove(observatory.ApprovalEvent{
-		//	NegID:       negID,
-		//	SessionID:   pCommon.BlankString, // 此时可留空
-		//	TurnID:      turnId,
-		//	Kind:        string(kind),
-		//	RequestedAt: now,
-		//	DecidedAt:   now,
-		//	Decision:    observatory.ApprovalDecisionNoWaiter,
-		//	WaitedMs:    0,
-		//	Sender:      sender,
-		//	Reason:      "approve after timeout",
-		//})
 		logging.LogWarnF("chatting service: approve without waiter, turn=%s,negId=%s,kind=%s,approved=%v",
 			turnId, negID, kind, approved)
 		observatory.OnCounter("approve_no_waiter_total", map[string]any{"kind": string(kind)})
@@ -279,6 +266,9 @@ func (s *ChattingService) Interrupt(sender, sessionId, turnId string) error {
 
 // 编排模版
 func (s *ChattingService) chat(ctx context.Context, cmd chatCommon.Command, sink common.ISink) (out chatCommon.Reply, err error) {
+	ctx = observatory.WithComCode(ctx, cmd.ComCode)
+	ctx = observatory.WithMode(ctx, string(s.chattingConfig.Chat.Mode))
+
 	start := pCommon.GetDatetimeUtilityInstance().GetNow()
 	tmpCtx, tTiming := s.turnReporter.Begin(ctx, cmd)
 	var firstVisibleMs int64
@@ -289,6 +279,8 @@ func (s *ChattingService) chat(ctx context.Context, cmd chatCommon.Command, sink
 	if err != nil {
 		return chatCommon.Reply{}, err
 	}
+
+	tmpCtx = observatory.WithAgent(tmpCtx, turn.Agent.AgentId) // 将agentId写入路由后的context
 
 	if pt := turn.Timing; pt != nil {
 		tTiming.RouteMs, tTiming.SkillMs, tTiming.PromptMs = pt.RouteMs, pt.SkillMs, pt.PromptMs
@@ -637,8 +629,14 @@ func (s *ChattingService) awaitApproval(ctx context.Context, turn *chatCommon.Tu
 	requestAtMs := start.UnixMilli() // milli-second
 
 	// 发起审批请求,即使崩溃也能查到曾请求过
+	attempt := plan.Attempt
+	if attempt <= 0 {
+		attempt = observatory.AttemptFrom(ctx)
+	}
 	observatory.OnApprove(observatory.ApprovalEvent{
+		ComCode:      observatory.ComCodeFrom(ctx),
 		NegID:        plan.NegID,
+		Attempt:      attempt,
 		SessionID:    turn.Cmd.SessionId,
 		TurnID:       turn.Cmd.TurnID,
 		Kind:         string(observatory.InteractiveApprovalPlan),
@@ -656,6 +654,7 @@ func (s *ChattingService) awaitApproval(ctx context.Context, turn *chatCommon.Tu
 	reportApprovalFn := func(dec observatory.ApprovalDecision, reason string) {
 		now := pCommon.GetDatetimeUtilityInstance().GetNow()
 		observatory.OnApprove(observatory.ApprovalEvent{
+			ComCode:      observatory.ComCodeFrom(ctx),
 			NegID:        plan.NegID,
 			SessionID:    turn.Cmd.SessionId,
 			TurnID:       turn.Cmd.TurnID,

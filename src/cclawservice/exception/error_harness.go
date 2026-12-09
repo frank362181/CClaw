@@ -21,32 +21,32 @@ import (
 )
 
 const (
-	codeChatParameter = codeErrorHarnessChatBase + 1 + iota
-	codeChatAgentNotFound
-	codeChatLLM
-	codeChatCanceled
-	codeChatNotActive
-	codeChatBusy
-	codeChatServerBusy
-	codeChatToolLoop
-	codeChatLLMQuota
-	codeChatRunTimeout
-	codeChatLLMAuth
-	codeChatLLMForbidden
-	codeChatLLMNotFound
-	codeChatLLMInvalidRequest
-	codeChatLLMRateLimit
-	codeChatLLMContentFilter
-	codeAgentFileUnavailable
-	codeChatToolExecutionConfig
-	codeChatToolArgInvalid
-	codeSandboxExecutorError
-	codeChatToolLoopGuard
-	codeChatToolLoopExceeded
-	codeChatToolExecutionMisMatched
-	codeChatToolExecutionNoResult
-	codeChatResponseTooLarge
-	codeSessionOwnershipConflict // 新码一律追加在末尾,避免后移已发布的码值
+	codeChatParameter               = codeErrorHarnessChatBase + 1
+	codeChatAgentNotFound           = codeErrorHarnessChatBase + 2
+	codeChatLLM                     = codeErrorHarnessChatBase + 3
+	codeChatCanceled                = codeErrorHarnessChatBase + 4
+	codeChatNotActive               = codeErrorHarnessChatBase + 5
+	codeChatBusy                    = codeErrorHarnessChatBase + 6
+	codeChatServerBusy              = codeErrorHarnessChatBase + 7
+	codeChatToolLoop                = codeErrorHarnessChatBase + 8
+	codeChatLLMQuota                = codeErrorHarnessChatBase + 9
+	codeChatRunTimeout              = codeErrorHarnessChatBase + 10
+	codeChatLLMAuth                 = codeErrorHarnessChatBase + 11
+	codeChatLLMForbidden            = codeErrorHarnessChatBase + 12
+	codeChatLLMNotFound             = codeErrorHarnessChatBase + 13
+	codeChatLLMInvalidRequest       = codeErrorHarnessChatBase + 14
+	codeChatLLMRateLimit            = codeErrorHarnessChatBase + 15
+	codeChatLLMContentFilter        = codeErrorHarnessChatBase + 16
+	codeAgentFileUnavailable        = codeErrorHarnessChatBase + 17
+	codeChatToolExecutionConfig     = codeErrorHarnessChatBase + 18
+	codeChatToolArgInvalid          = codeErrorHarnessChatBase + 19
+	codeSandboxExecutorError        = codeErrorHarnessChatBase + 20
+	codeChatToolLoopGuard           = codeErrorHarnessChatBase + 21
+	codeChatToolLoopExceeded        = codeErrorHarnessChatBase + 22
+	codeChatToolExecutionMisMatched = codeErrorHarnessChatBase + 23
+	codeChatToolExecutionNoResult   = codeErrorHarnessChatBase + 24
+	codeChatResponseTooLarge        = codeErrorHarnessChatBase + 25
+	codeSessionOwnershipConflict    = codeErrorHarnessChatBase + 26 // 新码一律追加在末尾,避免后移已发布的码值
 )
 
 // 聊天错误的 Kind 表。HTTPStatus 与既有 controller 行为保持一致(前端契约不变)。

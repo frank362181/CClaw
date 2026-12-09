@@ -11,12 +11,16 @@ package dataobject
 
 // TPlan 计划,包含预算估算
 type TPlan struct {
-	Id            int64  `gorm:"column:id;primaryKey" json:"Id"`
-	NegID         string `gorm:"column:neg_id;uniqueIndex" json:"neg_id"`
-	TurnId        string `gorm:"column:turn_id" json:"TurnId"`
-	Attempt       int    `gorm:"column:attempt" json:"attempt"`
-	SessionId     string `gorm:"column:session_id" json:"SessionId"`
-	SkillId       string `gorm:"column:skill_id" json:"SkillId"`
+	Id        int64  `gorm:"column:id;primaryKey" json:"Id"`
+	NegID     string `gorm:"column:neg_id;uniqueIndex" json:"neg_id"`
+	TurnId    string `gorm:"column:turn_id" json:"TurnId"`
+	Attempt   int    `gorm:"column:attempt" json:"attempt"`
+	SessionId string `gorm:"column:session_id" json:"SessionId"`
+	SkillId   string `gorm:"column:skill_id" json:"SkillId"`
+
+	// 审计使用,项目目录的摘要,功能仍然以spec_json/platter_json为准
+	ProjectDirMasked string `gorm:"column:project_dir_masked" json:"project_dir_masked"`
+
 	SpecJson      string `gorm:"column:spec_json" json:"SpecJson"`       // ReportSpec 快照
 	PlattenJson   string `gorm:"column:platter_json" json:"PlatterJson"` // 压扁后的JSON字符串
 	JsonDigest    string `gorm:"column:json_digest" json:"JsonDigest"`   // resume 一致性校验

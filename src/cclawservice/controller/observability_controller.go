@@ -22,20 +22,30 @@ import (
 	pService "my.favorite/platformutility/webbase/middleware/service"
 )
 
+const (
+	defaultDiagnosticPageSize = 100
+	maxDiagnosticPageSize     = 500
+)
+
 type ObservabilityController struct {
 	baseController.BaseController
+
+	exportService pService.IService
 }
 
 var observabilityController = common.GetSingleton(func() *ObservabilityController {
-	return &ObservabilityController{}
+	return &ObservabilityController{
+		exportService: nil,
+	}
 }).Instance()
 
-func GetObservabilityController(svc pService.IService) *ObservabilityController {
-	if svc == nil {
+func GetObservabilityController(svc1 pService.IService, svc2 pService.IService) *ObservabilityController {
+	if svc1 == nil || svc2 == nil {
 		return nil
 	}
 
-	observabilityController.Service = svc
+	observabilityController.exportService = svc1
+	observabilityController.Service = svc2
 	return observabilityController
 }
 
@@ -54,12 +64,12 @@ func GetObservabilityController(svc pService.IService) *ObservabilityController 
 //	@Failure		400				{object}	basic.CommonResponse
 //	@Router			/api/diagnostic [post]
 func (oc *ObservabilityController) Diagnostic(c *gin.Context) {
-	svc, ok := oc.getObservabilityService(c)
+	svc, _, ok := oc.getObservabilityService(c)
 	if !ok {
 		return
 	}
 
-	_, ok = getAuthentication(c)
+	loginSession, ok := getAuthentication(c)
 	if !ok {
 		return
 	}
@@ -76,19 +86,20 @@ func (oc *ObservabilityController) Diagnostic(c *gin.Context) {
 		return
 	}
 
-	from, to, err := cCommon.NormalizeLocalTime(req.From, req.To, cCommon.DefaultQueryWindow)
+	from, to, err := cCommon.NormalizeLocalTime(req.From, req.To, cCommon.DefaultQueryWindowWeek)
 	if err != nil {
 		respondKind(c, exception2.DiagnosticParameterKind)
 		return
 	}
 
-	probes, err := svc.Probes(turnId, from, to, req.AfterId, req.Limit)
+	req.Limit = cCommon.NormalizeLimit(req.Limit, 0, maxDiagnosticPageSize, defaultDiagnosticPageSize, maxDiagnosticPageSize)
+	probes, err := svc.Probes(loginSession.ComCode, turnId, from, to, req.AfterId, req.Limit)
 	if err != nil {
 		respondKind(c, exception2.DatabaseQueryKind)
 		return
 	}
 
-	approvals, err := svc.Approvals(turnId, from, to, req.AfterId, req.Limit)
+	approvals, err := svc.Approvals(loginSession.ComCode, turnId, from, to, req.AfterId, req.Limit)
 	if err != nil {
 		respondKind(c, exception2.DatabaseQueryKind)
 		return
@@ -119,7 +130,7 @@ func (oc *ObservabilityController) Diagnostic(c *gin.Context) {
 //	@Failure		400				{object}	basic.CommonResponse
 //	@Router			/api/diagnostic/export [post]
 func (oc *ObservabilityController) DiagnosticExportStart(c *gin.Context) {
-	svc, ok := oc.getObservabilityService(c)
+	_, exportService, ok := oc.getObservabilityService(c)
 	if !ok {
 		return
 	}
@@ -140,10 +151,14 @@ func (oc *ObservabilityController) DiagnosticExportStart(c *gin.Context) {
 		return
 	}
 
-	from, to, err := cCommon.NormalizeLocalTime(req.From, req.To, cCommon.DefaultQueryWindow)
+	from, to, err := cCommon.NormalizeLocalTime(req.From, req.To, cCommon.DefaultQueryWindowWeek)
 	if err != nil {
 		respondKind(c, exception2.DiagnosticParameterKind)
 		return
+	}
+	to = to / 60 * 60 // 对齐到分钟
+	if from >= to {
+		from = to - cCommon.DefaultQueryWindowWeek
 	}
 
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
@@ -163,7 +178,8 @@ func (oc *ObservabilityController) DiagnosticExportStart(c *gin.Context) {
 		maxRows = 5000
 	}
 
-	task, err := service.GetExportService(svc).Start(service.ExportStartInput{
+	task, err := exportService.Start(service.ExportStartInput{
+		ComCode: loginSession.ComCode,
 		Owner:   loginSession.LoginName,
 		TurnId:  turnId,
 		Kind:    kind,
@@ -196,7 +212,7 @@ func (oc *ObservabilityController) DiagnosticExportStart(c *gin.Context) {
 //	@Failure		400				{object}	basic.CommonResponse
 //	@Router			/api/diagnostic/status [post]
 func (oc *ObservabilityController) DiagnosticExportStatus(c *gin.Context) {
-	svc, ok := oc.getObservabilityService(c)
+	_, exportService, ok := oc.getObservabilityService(c)
 	if !ok {
 		return
 	}
@@ -211,7 +227,7 @@ func (oc *ObservabilityController) DiagnosticExportStatus(c *gin.Context) {
 		return
 	}
 
-	task, err := service.GetExportService(svc).Status(loginSession.LoginName, req.TaskId)
+	task, err := exportService.Status(loginSession.ComCode, loginSession.LoginName, req.TaskId)
 	if err != nil {
 		respondKind(c, exception2.DiagnosticRuntimeKind)
 		return
@@ -236,7 +252,7 @@ func (oc *ObservabilityController) DiagnosticExportStatus(c *gin.Context) {
 //	@Failure		400				{object}	basic.CommonResponse
 //	@Router			/api/diagnostic/cancel [post]
 func (oc *ObservabilityController) DiagnosticExportCancel(c *gin.Context) {
-	svc, ok := oc.getObservabilityService(c)
+	_, exportService, ok := oc.getObservabilityService(c)
 	if !ok {
 		return
 	}
@@ -251,7 +267,7 @@ func (oc *ObservabilityController) DiagnosticExportCancel(c *gin.Context) {
 		return
 	}
 
-	task, err := service.GetExportService(svc).Cancel(loginSession.LoginName, strings.TrimSpace(req.TaskId))
+	task, err := exportService.Cancel(loginSession.ComCode, loginSession.LoginName, strings.TrimSpace(req.TaskId))
 	if err != nil {
 		// 写错误信息
 		respondKind(c, exception2.DiagnosticRuntimeKind)
@@ -277,7 +293,7 @@ func (oc *ObservabilityController) DiagnosticExportCancel(c *gin.Context) {
 //	@Failure		400				{object}	basic.CommonResponse
 //	@Router			/api/diagnostic/download [post]
 func (oc *ObservabilityController) DiagnosticExportDownload(c *gin.Context) {
-	svc, ok := oc.getObservabilityService(c)
+	_, exportService, ok := oc.getObservabilityService(c)
 	if !ok {
 		return
 	}
@@ -293,7 +309,7 @@ func (oc *ObservabilityController) DiagnosticExportDownload(c *gin.Context) {
 		return
 	}
 
-	file, fileName, err := service.GetExportService(svc).VerifyFile(loginSession.LoginName, strings.TrimSpace(req.TaskId))
+	file, fileName, err := exportService.VerifyFile(loginSession.ComCode, loginSession.LoginName, strings.TrimSpace(req.TaskId))
 	if err != nil {
 		respondKind(c, exception2.DiagnosticRuntimeKind)
 		return
@@ -321,7 +337,7 @@ func (oc *ObservabilityController) DiagnosticExportDownload(c *gin.Context) {
 // @Failure		400				{object}	basic.CommonResponse
 // @Router		/api/metric [get/post]
 func (oc *ObservabilityController) Metric(c *gin.Context) {
-	svc, ok := oc.getObservabilityService(c)
+	svc, _, ok := oc.getObservabilityService(c)
 	if !ok {
 		return
 	}
@@ -344,12 +360,18 @@ func (oc *ObservabilityController) Metric(c *gin.Context) {
 
 // ================================ private functions & methods ================================
 
-func (oc *ObservabilityController) getObservabilityService(c *gin.Context) (*service.ObservabilityService, bool) {
-	svc, ok := oc.GetService().(*service.ObservabilityService)
-	if !ok || svc == nil {
+func (oc *ObservabilityController) getObservabilityService(c *gin.Context) (*service.ObservabilityService, *service.ExportService, bool) {
+	svc1, ok := oc.GetService().(*service.ObservabilityService)
+	if !ok || svc1 == nil {
 		basic.GetBaseResponser().WriteWithErrorAndAbort(c, http.StatusInternalServerError, basic.ConstInternalServerError, basic.ConstInternalServerErrorMsg, nil)
-		return nil, false
+		return nil, nil, false
 	}
 
-	return svc, true
+	svc2, ok2 := oc.exportService.(*service.ExportService)
+	if !ok2 || svc2 == nil {
+		basic.GetBaseResponser().WriteWithErrorAndAbort(c, http.StatusInternalServerError, basic.ConstInternalServerError, basic.ConstInternalServerErrorMsg, nil)
+		return nil, nil, false
+	}
+
+	return svc1, svc2, true
 }

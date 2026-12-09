@@ -285,6 +285,7 @@ CREATE TABLE t_plan (
                         turn_id        VARCHAR(64)  NOT NULL UNIQUE,
                         session_id     VARCHAR(40)  NOT NULL,
                         skill_id       VARCHAR(16)  NOT NULL,
+                        project_dir_masked VARCHAR(512) NOT NULL,
                         spec_json      TEXT         NOT NULL DEFAULT '',
                         platter_json   TEXT         NOT NULL DEFAULT '',
                         json_digest    VARCHAR(64)  NOT NULL DEFAULT '',
@@ -373,6 +374,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_t_decision_neg_turn_attempt ON t_intention_
 -- 可观测性相关的表
 CREATE TABLE IF NOT EXISTS t_negotiation_probe (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    com_code VARCHAR() NOT NULL,
     session_id VARCHAR(64) NOT NULL,
     turn_id VARCHAR(64) NOT NULL,
     attempt INTEGER NOT NULL DEFAULT 1,
@@ -392,6 +394,8 @@ CREATE TABLE IF NOT EXISTS t_negotiation_probe (
     );
 CREATE INDEX IF NOT EXISTS idx_t_probe_turn ON t_negotiation_probe(turn_id);
 CREATE INDEX IF NOT EXISTS idx_t_probe_time ON t_negotiation_probe(created_at);
+CREATE INDEX IF NOT EXISTS idx_t_probe_com  ON t_negotiation_probe (com_code, created_at);
+
 
 
 -- t_approval：每轮、每类审批的最终结果（含拒绝/超时/断连/中断）
@@ -401,6 +405,7 @@ CREATE INDEX IF NOT EXISTS idx_t_probe_time ON t_negotiation_probe(created_at);
 --     指标 + warn 日志，避免 (turn_id,kind,...) 唯一键覆盖已终结的审计行
 CREATE TABLE IF NOT EXISTS t_approval (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    com_code VARCHAR(32) NOT NULL DEFAULT '',
     neg_id VARCHAR(48) NOT NULL DEFAULT '',
     turn_id VARCHAR(64) NOT NULL,
     kind VARCHAR(24) NOT NULL,
@@ -427,10 +432,10 @@ CREATE TABLE IF NOT EXISTS t_approval (
 CREATE UNIQUE INDEX IF NOT EXISTS uk_t_approval_turn
     ON t_approval(turn_id, kind, attempt, tool, rule);
 CREATE INDEX IF NOT EXISTS idx_t_approval_session ON t_approval(session_id);
-CREATE INDEX IF NOT EXISTS idx_t_approval_time ON t_approval(created_at);
 CREATE INDEX IF NOT EXISTS idx_t_approval_path ON t_approval(path_digest);
 CREATE INDEX IF NOT EXISTS idx_t_approval_time     ON t_approval(created_at);
 CREATE INDEX IF NOT EXISTS idx_t_approval_decision ON t_approval(decision, created_at);
+CREATE INDEX IF NOT EXISTS idx_t_approval_com          ON t_approval (com_code, created_at);
 
 -- A9/A10:长度口径
 -- t_negotiation_probe: args_digest VARCHAR(64), out_digest VARCHAR(64), out_head VARCHAR(512)
@@ -439,6 +444,33 @@ CREATE INDEX IF NOT EXISTS idx_t_probe_turn  ON t_negotiation_probe(turn_id);
 CREATE INDEX IF NOT EXISTS idx_t_probe_time  ON t_negotiation_probe(created_at);
 CREATE INDEX IF NOT EXISTS idx_t_deny_session ON t_audit_deny(session_id);
 
+
+-- 导出任务:落库后重启不丢"进行中/已完成未过期"的任务,下载链接不再 404
+CREATE TABLE IF NOT EXISTS t_export_task (
+                                             task_id     TEXT    PRIMARY KEY,
+                                             com_code    TEXT    NOT NULL DEFAULT '',
+                                             owner       TEXT    NOT NULL DEFAULT '',
+                                             turn_id     TEXT    NOT NULL DEFAULT '',
+                                             kind        TEXT    NOT NULL DEFAULT '',
+                                             from_ts     INTEGER NOT NULL DEFAULT 0,
+                                             to_ts       INTEGER NOT NULL DEFAULT 0,
+                                             max_rows    INTEGER NOT NULL DEFAULT 0,
+                                             status      TEXT    NOT NULL DEFAULT '',
+                                             stage       TEXT    NOT NULL DEFAULT '',
+                                             progress    INTEGER NOT NULL DEFAULT 0,
+                                             total_rows  INTEGER NOT NULL DEFAULT 0,
+                                             written     INTEGER NOT NULL DEFAULT 0,
+                                             bytes       INTEGER NOT NULL DEFAULT 0,
+                                             truncated   INTEGER NOT NULL DEFAULT 0,
+                                             file_name   TEXT    NOT NULL DEFAULT '',
+                                             error       TEXT    NOT NULL DEFAULT '',
+                                             created_at  INTEGER NOT NULL DEFAULT 0,
+                                             updated_at  INTEGER NOT NULL DEFAULT 0,
+                                             finished_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_t_export_task_owner  ON t_export_task (owner, created_at);
+CREATE INDEX IF NOT EXISTS idx_t_export_task_status ON t_export_task (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_t_export_task_com    ON t_export_task (com_code, created_at);
 
 COMMIT;
 

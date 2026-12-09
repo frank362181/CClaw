@@ -21,6 +21,7 @@ import (
 	bizCommon "my.favorite/cclawservice/biz/common"
 	"my.favorite/cclawservice/biz/npa"
 	cCommon "my.favorite/cclawservice/common"
+	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/cclawservice/model/dataaccessor"
 	"my.favorite/cclawservice/model/dataobject"
 	"my.favorite/cclawservice/runtime/plan_mode"
@@ -30,7 +31,8 @@ import (
 
 const (
 	// 单条 gap 明细的落库长度上限,
-	planGapDetailMaxRunes = 1024
+	planGapDetailMaxRunes         = 1024
+	defaultProjectDirMaskedLength = 200
 )
 
 type OrchestratorStorage struct {
@@ -180,28 +182,35 @@ func (o *OrchestratorStorage) SavePlan(ctx context.Context, negID, turnID, sessi
 	}
 
 	now := pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
+	projectDirMasked := pCommon.BlankString
+	if fields := spec.Fields(); fields != nil {
+		if dir := strings.TrimSpace(fields["project_dir"]); dir != pCommon.BlankString {
+			projectDirMasked = pCommon.TruncateRunes(observatory.MaskForDB(dir), defaultProjectDirMaskedLength, cCommon.TruncatedMarker)
+		}
+	}
 
 	o.lock.Lock()
 	o.resetPlanCache(turnID)
 	o.lock.Unlock()
 
 	return o.accessor.SavePlan(&dataobject.TPlan{
-		NegID:         negID,
-		TurnId:        turnID,
-		Attempt:       plan.Attempt,
-		SessionId:     sessionID,
-		SkillId:       plan.SkillID,
-		SpecJson:      string(specJson),
-		PlattenJson:   planJson,
-		JsonDigest:    plan_mode.GetFingerprintOfPlan(plan),
-		Waves:         plan.Waves,
-		TaskCount:     plan.TaskCount,
-		EstTokens:     plan.EstTokens,
-		EstLatencyMs:  plan.EstLatency.Milliseconds(),
-		MaterialBytes: plan.MaterialBytes,
-		MaterialFiles: plan.MaterialFiles,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		NegID:            negID,
+		TurnId:           turnID,
+		Attempt:          plan.Attempt,
+		SessionId:        sessionID,
+		SkillId:          plan.SkillID,
+		ProjectDirMasked: projectDirMasked,
+		SpecJson:         string(specJson),
+		PlattenJson:      planJson,
+		JsonDigest:       plan_mode.GetFingerprintOfPlan(plan),
+		Waves:            plan.Waves,
+		TaskCount:        plan.TaskCount,
+		EstTokens:        plan.EstTokens,
+		EstLatencyMs:     plan.EstLatency.Milliseconds(),
+		MaterialBytes:    plan.MaterialBytes,
+		MaterialFiles:    plan.MaterialFiles,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	})
 }
 

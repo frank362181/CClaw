@@ -22,6 +22,7 @@ const (
 type PrivacyConfig struct {
 	Enabled        bool     // 脱敏总开关
 	RedactDB       bool     // DB 出口是否脱敏
+	StoreRawPath   bool     // 审计路径是否保留铭文(企业内网或外网用来控制)
 	DryRun         bool     // 只统计不修改
 	WhitePatterns  []string // 命中整体跳过脱敏的正则
 	PreserveTokens []string // 可信token:脱敏前后原样保留
@@ -42,6 +43,7 @@ func LoadPrivacyConfig(helper *pConfig.ConfigurationHelper) (PrivacyConfig, erro
 
 	privacyConfig.Enabled, _ = helper.GetBoolValueDefault("privacy", "enabled", true)
 	privacyConfig.RedactDB, _ = helper.GetBoolValueDefault("privacy", "redactDB", true)
+	privacyConfig.StoreRawPath, _ = helper.GetBoolValueDefault("privacy", "storeRawPath", true)
 	privacyConfig.DryRun, _ = helper.GetBoolValueDefault("privacy", "dryRun", false)
 	list, _ := helper.GetStringValueDefault("privacy", "whitePatterns", "")
 	privacyConfig.WhitePatterns = pCommon.SplitStringEx(list, ",")

@@ -61,7 +61,7 @@ func (lc *LoginController) Login(c *gin.Context) {
 		return
 	}
 
-	loginSession, err1 := loginService.Login(lq.Username, lq.Password)
+	loginSession, err1 := loginService.Login(lq.Username, lq.Password, c.ClientIP())
 	if err1 != nil {
 		respondLoginError(c, err1)
 		return

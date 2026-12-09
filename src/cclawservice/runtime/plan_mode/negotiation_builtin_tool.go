@@ -110,6 +110,7 @@ func ExecProbe(ctx context.Context, negID string, req NegotiationRequest, call l
 	}
 
 	observatory.OnProbe(observatory.ProbeEvent{
+		ComCode:    observatory.ComCodeFrom(ctx),
 		NegID:      negID,
 		SessionID:  req.SessionID,
 		TurnID:     req.TurnID,

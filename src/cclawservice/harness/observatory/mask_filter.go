@@ -83,6 +83,29 @@ func (m *MaskRedactor) MaskPath(path string) string {
 	return pCommon.MaskPath(path)
 }
 
+func (m *MaskRedactor) MaskPahForDB(path string) string {
+	path = strings.TrimSpace(path)
+	if path == pCommon.BlankString {
+		return path
+	}
+
+	m.lock.RLock()
+	enabled, redactDB, storeRawPath := m.config.Enabled, m.config.RedactDB, m.config.StoreRawPath
+	m.lock.RUnlock()
+
+	if !enabled || !redactDB || storeRawPath {
+		return path
+	}
+
+	masked := maskPathPattern.ReplaceAllStringFunc(path, pCommon.MaskPath)
+	if masked != path {
+		metrics.GetMetricsRepo().
+			Counter("obs_redact_applied_total", metrics.Labels{"outlet": "db"}).Inc()
+	}
+
+	return masked
+}
+
 func (m *MaskRedactor) MaskForDB(text string) string {
 	m.lock.RLock()
 	enabled, redactDB, dryRun, allow := m.config.Enabled, m.config.RedactDB, m.config.DryRun, m.allow
