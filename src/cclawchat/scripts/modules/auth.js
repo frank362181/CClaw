@@ -8,10 +8,39 @@ import { API } from './api.js';
 import { State } from './state.js';
 import { LoginPage } from './login.js';
 import { ChatPage } from './chat.js';
-import { HomePage } from './home.js';
+import { HomePage } from './home.js?v=20261210f';
 import { StreamEngine } from './stream.js';
+import { isReauthCode, LOGIN } from './codes.js';
 
 export const Auth = {
+    /**
+     * 登录态失效的**唯一全局入口**（由 http.js 在收到 3001/3004/3005 时广播）。
+     * 采用去重：一次失效可能触发多个并发请求的广播，只登出一次。
+     * @param {{code:number|null,msg:string}} [detail] 后端业务码与文案
+     */
+    handleSessionExpired(detail) {
+        // 已经在登录页则不再重复刷屏
+        if (!State.isLoggedIn()) return;
+        console.warn('[Auth] 登录态失效:', detail);
+        const msg = detail?.msg
+            || (Number(detail?.code) === LOGIN.NON_TOKEN ? '登录状态缺失，请重新登录' : '登录已过期，请重新登录');
+        // 不调 logout 接口（令牌已无效），直接本地清理并回登录页
+        State.logout();
+        try {
+            StreamEngine.cancel();
+        } catch (_) { /* ignore */ }
+        try {
+            ChatPage.hide();
+            ChatPage.reset();
+            ChatPage.setInputEnabled(false);
+            HomePage.hide();
+            HomePage.reset();
+        } finally {
+            LoginPage.show();
+            LoginPage.showError(msg);
+        }
+    },
+
     async login(username, password) {
         // ① 真正的登录失败：网络错误 / 后端返回失败（API.login 失败会 throw）
         let result;
@@ -98,8 +127,14 @@ export const Auth = {
             try {
                 await API.validateSession(State.user.token);
             } catch (error) {
-                console.warn('会话验证失败，需要重新登录:', error);
-                State.logout();
+                // 只有后端明确回“未认证/未携带 Token/Token 无效”（3001/3004/3005）才登出；
+                // 网络抖动、后端重启（无响应）不能把用户踢回登录页 —— 那是旧的误伤。
+                if (error?.reauth || isReauthCode(error?.code)) {
+                    console.warn('登录态已失效(业务码 %s)，需要重新登录', error?.code, error);
+                    State.logout();
+                } else {
+                    console.warn('会话校验暂时失败（非鉴权问题），保留本地登录态:', error);
+                }
             }
         }
         if (State.isLoggedIn()) {

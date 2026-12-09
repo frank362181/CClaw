@@ -82,8 +82,8 @@ func (i *AuthenticationInterceptor) PreHandle(c *gin.Context) bool {
 	if err1 != nil {
 		kind := apperr.Of(err1)
 		if kind != nil && errors.Is(kind, exception2.InvalidTokenKind) {
-			// 真正的 token 无效/过期/被替换
 			basic.GetBaseResponser().WriteWithErrorAndAbort(c, kind.HTTPStatus, kind.Code, kind.Msg, nil)
+			return false
 		}
 
 		// 其余的错误,查库抖动/链接超时等不能伪装成需要重新登录

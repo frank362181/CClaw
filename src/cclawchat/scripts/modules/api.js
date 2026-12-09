@@ -3,6 +3,7 @@ import {HmacSHA256Hex} from '../utils/hasher.js'
 import { CONFIG } from './config.js';
 import { http } from './http.js';
 import { State } from './state.js';
+import { busiError, ensureOk, OK, STATUS } from './codes.js';
 
 /**
  * 会话绑定的 Agent（历史会话选定后由 GetSessions 带回并存入本地会话）。
@@ -27,7 +28,8 @@ function selectMockReply(content) {
 }
 
 async function runMockStream(content, signal, onChunk, onComplete, onStatus) {
-    onStatus?.({ status: 'thinking', text: '思考中…' });
+    // 状态码与后端 ChatStatusThinking 保持一致（mock 仅用于演示，码值也不另造）
+    onStatus?.({ status: STATUS.THINKING, text: '思考中…' });
     let current = '';
     for (const char of selectMockReply(content)) {
         if (signal.aborted) return;
@@ -70,11 +72,9 @@ async function runRealChat(convId, turnId, content, token, signal, onChunk, onCo
         headers: { AUTHORIZATION: token },
         signal,
     });
-    // 后端 CommonResponse 字段为 respCode/respMsg（camelCase）
-    if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-        throw new Error(json.respMsg || '聊天请求失败');
-    }
-    const reply = json?.data?.reply || '';
+    // 后端 CommonResponse 字段为 respCode/respMsg（camelCase）；统一走 ensureOk 保留业务码
+    const data = ensureOk(json, '聊天请求失败');
+    const reply = data?.reply || '';
     onChunk(reply);
     onComplete(reply);
 }
@@ -95,7 +95,7 @@ async function runRealChat(convId, turnId, content, token, signal, onChunk, onCo
  * @param {string} convId 会话标识（对应后端 sessionId）
  * @param {string} turnId 本轮标识（对应后端 turnId）：落库、回显与中断都用它
  */
-async function runRealChatStream(convId, turnId, content, token, signal, onChunk, onComplete, onStatus, onReasoning, onTool, onNotice) {
+async function runRealChatStream(convId, turnId, content, token, signal, onChunk, onComplete, onStatus, onReasoning, onTool, onNotice, onUsage) {
     const body = {
         sessionId: convId,
         turnId,
@@ -123,12 +123,13 @@ async function runRealChatStream(convId, turnId, content, token, signal, onChunk
     );
 
     if (!resp.ok) {
-        let msg = `请求失败 (HTTP ${resp.status})`;
-        try {
-            const j = await resp.json();
-            msg = j.respMsg || msg;
-        } catch (_) { /* 忽略非 JSON 响应 */ }
-        throw new Error(msg);
+        // SSE 请求失败时后端同样回 CommonResponse（HTTP 401 → respCode 3004/3005），
+        // 必须把业务码带出去，否则调用方无法区分“需重新登录”与“普通错误”。
+        let body = null;
+        try { body = await resp.json(); } catch (_) { /* 忽略非 JSON 响应 */ }
+        const err = busiError(body || {}, `请求失败 (HTTP ${resp.status})`);
+        err.httpStatus = resp.status;
+        throw err;
     }
     if (!resp.body) throw new Error('当前浏览器不支持流式响应');
 
@@ -142,6 +143,11 @@ async function runRealChatStream(convId, turnId, content, token, signal, onChunk
         if (data === '[DONE]') return true;
         let payload;
         try { payload = JSON.parse(data); } catch (_) { return false; }
+        if (payload && payload.usage && typeof payload.usage === 'object') {
+            // 本轮 token 用量（后端在收尾时下发，早于 [DONE]）：供「输出」面板展示
+            onUsage?.(payload.usage);
+            return false;
+        }
         if (payload && payload.status) {
             // Agent 阶段状态（拆解任务/思考等），仅在内容开始前出现
             onStatus?.(payload);
@@ -162,7 +168,8 @@ async function runRealChatStream(convId, turnId, content, token, signal, onChunk
             return false;
         }
         if (payload && typeof payload.code === 'string' && typeof payload.msg === 'string') {
-            // 收尾提示（truncated/content_filter/incomplete）：独立事件，不覆盖已输出内容
+            // 收尾提示/警示：code 取自后端 common.ChatNotice*（truncated/content_filter/
+            // incomplete/chat_error/tool_loop_guard/not_recorded…），level 取自 ChatNoticeLevel*
             onNotice?.(payload);
             return false;
         }
@@ -170,7 +177,8 @@ async function runRealChatStream(convId, turnId, content, token, signal, onChunk
             accumulated += payload.reply;
             onChunk(accumulated);
         } else if (payload && payload.msg) {
-            const err = new Error(payload.msg);
+            // 后端 SSE error 事件；若后端已下发 code（推荐），busiError 会自动带上业务码
+            const err = busiError(payload, '聊天请求失败');
             // notify=true:用户可自行处理的错误(欠费/密钥无效/内容合规等),前端用醒目标注而非普通文字
             err.notify = payload.notify === true;
             throw err;
@@ -210,14 +218,14 @@ export const API = {
      * @param {string} convId 会话标识（对应后端 sessionId）
      * @param {string} turnId 本轮标识（对应后端 turnId，与 interruptChat 共用）
      */
-    sendMessageStream(convId, turnId, content, token, onChunk, onComplete, onError, onStatus, onReasoning, onTool, onNotice) {
+    sendMessageStream(convId, turnId, content, token, onChunk, onComplete, onError, onStatus, onReasoning, onTool, onNotice, onUsage) {
         const controller = new AbortController();
         // SSE 为默认真实路径；ENABLE_MOCK 时走模拟流；CHAT_STREAM_FORMAT 非 'sse' 时回退同步 JSON
         const useStream = CONFIG.CHAT_STREAM_FORMAT === 'sse';
         const task = CONFIG.ENABLE_MOCK
             ? runMockStream(content, controller.signal, onChunk, onComplete, onStatus)
             : useStream
-                ? runRealChatStream(convId, turnId, content, token, controller.signal, onChunk, onComplete, onStatus, onReasoning, onTool, onNotice)
+                ? runRealChatStream(convId, turnId, content, token, controller.signal, onChunk, onComplete, onStatus, onReasoning, onTool, onNotice, onUsage)
                 : runRealChat(convId, turnId, content, token, controller.signal, onChunk, onComplete);
         task.catch(error => {
             if (error.name !== 'AbortError' && !controller.signal.aborted) onError?.(error);
@@ -247,9 +255,7 @@ export const API = {
             timeout: 5000,
         });
         // 后端 CommonResponse 字段为 respCode/respMsg（camelCase）
-        if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-            throw new Error(json.respMsg || '中断请求失败');
-        }
+        ensureOk(json, '中断请求失败');
         return json;
     },
 
@@ -277,9 +283,7 @@ export const API = {
             timeout: 5000,
         });
 
-        if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-            throw new Error(json.respMsg || '审批请求失败');
-        }
+        ensureOk(json, '审批请求失败');
         return json;
     },
 
@@ -296,8 +300,9 @@ export const API = {
             const json = await http.post('/login', body, {
                 params: { TIMESTAMP, NONCE, SIGNATURE },
             });
-            // 后端 CommonResponse 字段为 respCode/respMsg（camelCase），勿写成 resp_code
-            if (json.respCode !== 0 || !json.data) throw new Error(json.respMsg || '用户名或密码错误');
+            // 后端 CommonResponse 字段为 respCode/respMsg（camelCase），勿写成 resp_code。
+            // 3003=用户名或密码错误（HTTP 200 + 业务码）、3002=登录参数错误，均以 respMsg 为准。
+            if (!json || json.respCode !== OK || !json.data) throw busiError(json, '用户名或密码错误');
             // 后端 LoginSession 用户名字段为 loginName（非 userName）、签发时间为 issuedAt（非 genAt）
             const userName = json.data.loginName || username.trim();
             const generatedAt = Number(json.data.issuedAt) || Math.floor(Date.now() / 1000);
@@ -322,7 +327,9 @@ export const API = {
     /**
      * 验证已保存的令牌是否仍然有效（页面刷新恢复会话时调用）。
      * 后端没有专门的令牌校验接口，这里复用受保护的只读接口 GetSessions：
-     * 令牌失效时后端返回 401/3001，getSessions 会抛错，调用方据此回到登录页。
+     * 校验登录态是否仍然有效（调 getSessions 探测）。
+     * 令牌失效时后端回 HTTP 401 + respCode 3004（未携带 Token）/ 3005（Token 无效或过期），
+     * http.js 会据此广播 `cclaw:session-expired`，调用方仍应先区分“鉴权失败”与“网络异常”。
      */
     async validateSession(token) {
         if (!token) return false;
@@ -354,10 +361,8 @@ export const API = {
             headers: { AUTHORIZATION: token },
         });
         // 后端 CommonResponse 字段为 respCode/respMsg（camelCase）
-        if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-            throw new Error(json.respMsg || '获取智能体列表失败');
-        }
-        return Array.isArray(json?.data) ? json.data : [];
+        const data = ensureOk(json, '获取智能体列表失败');
+        return Array.isArray(data) ? data : [];
     },
 
     /**
@@ -379,10 +384,8 @@ export const API = {
             headers: { AUTHORIZATION: token },
         });
         // 后端 CommonResponse 字段为 respCode/respMsg（camelCase）
-        if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-            throw new Error(json.respMsg || '获取技能列表失败');
-        }
-        return Array.isArray(json?.data) ? json.data : [];
+        const data = ensureOk(json, '获取技能列表失败');
+        return Array.isArray(data) ? data : [];
     },
 
     /**
@@ -405,9 +408,7 @@ export const API = {
             headers: { AUTHORIZATION: token },
         });
         // 后端 CommonResponse 字段为 respCode/respMsg（camelCase）
-        if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-            throw new Error(json.respMsg || '获取历史会话失败');
-        }
+        ensureOk(json, '获取历史会话失败');
         return Array.isArray(json?.data) ? json.data : [];
     },
 
@@ -432,9 +433,7 @@ export const API = {
             params: { TIMESTAMP, NONCE, SIGNATURE },
             headers: { AUTHORIZATION: token },
         });
-        if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-            throw new Error(json.respMsg || '获取会话记录失败');
-        }
+        ensureOk(json, '获取会话记录失败');
         // 兼容三种返回形态：data 直接是数组 / { turns: [] } / { Turns: [] }
         const data = json?.data;
         if (Array.isArray(data)) return data;
@@ -462,9 +461,7 @@ export const API = {
             params: { TIMESTAMP, NONCE, SIGNATURE },
             headers: { AUTHORIZATION: token },
         });
-        if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-            throw new Error(json.respMsg || '保存智能体失败');
-        }
+        ensureOk(json, '保存智能体失败');
         return json;
     },
 
@@ -486,9 +483,7 @@ export const API = {
             params: { TIMESTAMP, NONCE, SIGNATURE },
             headers: { AUTHORIZATION: token },
         });
-        if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-            throw new Error(json.respMsg || '获取启动文件失败');
-        }
+        ensureOk(json, '获取启动文件失败');
         return Array.isArray(json?.data) ? json.data : [];
     },
 
@@ -511,9 +506,7 @@ export const API = {
             params: { TIMESTAMP, NONCE, SIGNATURE },
             headers: { AUTHORIZATION: token },
         });
-        if (json && typeof json.respCode === 'number' && json.respCode !== 0) {
-            throw new Error(json.respMsg || '获取启动文件内容失败');
-        }
+        ensureOk(json, '获取启动文件内容失败');
         return json?.data || null;
     },
 

@@ -268,6 +268,7 @@ func (s *ChattingService) Interrupt(sender, sessionId, turnId string) error {
 func (s *ChattingService) chat(ctx context.Context, cmd chatCommon.Command, sink common.ISink) (out chatCommon.Reply, err error) {
 	ctx = observatory.WithComCode(ctx, cmd.ComCode)
 	ctx = observatory.WithMode(ctx, string(s.chattingConfig.Chat.Mode))
+	ctx = observatory.WithTurnID(ctx, cmd.TurnID)
 
 	start := pCommon.GetDatetimeUtilityInstance().GetNow()
 	tmpCtx, tTiming := s.turnReporter.Begin(ctx, cmd)

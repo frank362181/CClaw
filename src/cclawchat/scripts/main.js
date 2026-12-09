@@ -10,7 +10,7 @@ import { Auth } from './modules/auth.js';
 import { StreamEngine } from './modules/stream.js';
 import { LoginPage } from './modules/login.js';
 import { ChatPage } from './modules/chat.js';
-import { HomePage } from './modules/home.js';
+import { HomePage } from './modules/home.js?v=20261210f';
 import { mountComponent } from './modules/component.js';
 import { CONFIG } from './modules/config.js';
 
@@ -46,6 +46,14 @@ const App = {
                 onConfirmLogout: async () => {
                     await Auth.logout();
                 },
+                // 布局模式联动：系统设置等沉浸式页面打开时隐藏右侧聊天面板（
+                // 页面占满整屏），回到「我的工作台」时重新显示聊天。
+                // 面板只是 display:none，会话/消息/滚动位置都由 State 与组件持有，不会丢。
+                onLayoutModeChange: (fullscreen) => {
+                    if (!State.isLoggedIn()) return;
+                    if (fullscreen) ChatPage.hide();
+                    else ChatPage.show();
+                },
             });
 
             // 3. 绑定全局事件（组件内部交互已由组件自身处理）
@@ -74,6 +82,12 @@ const App = {
     },
 
     _bindEvents() {
+        // 登录态失效：http.js 收到后端 3001/3004/3005 时广播，统一回到登录页。
+        // 放在全局而不是各业务模块里，避免"某个调用忘了处理鉴权错误"的半登录假状态。
+        window.addEventListener('cclaw:session-expired', (e) => {
+            Auth.handleSessionExpired(e.detail);
+        });
+
         // 全局快捷键
         document.addEventListener('keydown', (e) => {
             if (e.ctrlKey && e.shiftKey && e.key === 'N') {

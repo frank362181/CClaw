@@ -19,7 +19,7 @@ type SkillLoadReport struct {
 	Duplicated int // 重复绑定被去掉的条数
 
 	// Skipped 被跳过的技能:分两批记录 —— 先记入参非法(目录为空/越界),
-	// 再记读盘阶段失败(文件缺失/过大/YAML 处理失败)。每条带 SkillFile 可唯一定位。
+	// 再记读盘阶段失败(文件缺失/过大/YAML 处理失败)
 	Skipped []SkillSkipReason
 }
 
@@ -65,8 +65,9 @@ type LlmCallTiming struct {
 	TtftMs  int64 // 请求发出 -> 上游首个data行,非首个字节
 	TotalMs int64 // 请求发出 -> 本轮结束
 
-	PromptTokens int
-	CachedTokens int
+	PromptTokens     int
+	CachedTokens     int
+	CompletionTokens int
 
 	Round int    // 轮次
 	Kind  string // decide/final

@@ -138,6 +138,32 @@ func NegIDFrom(ctx context.Context) string {
 	return pCommon.BlankString
 }
 
+type turnIDContextKey struct{}
+
+// WithTurnID 把本轮的 turnId 放进 ctx。
+// 用途:按轮归因 token 用量(前端「输出」面板),与按轮指标/日志使用同一标识。
+func WithTurnID(ctx context.Context, turnID string) context.Context {
+	turnID = strings.TrimSpace(turnID)
+	if turnID == pCommon.BlankString {
+		return ctx
+	}
+
+	return context.WithValue(ctx, turnIDContextKey{}, turnID)
+}
+
+// TurnIDFrom 取本轮的 turnId;未归因返回空串。
+func TurnIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return pCommon.BlankString
+	}
+
+	if turnID, ok := ctx.Value(turnIDContextKey{}).(string); ok {
+		return turnID
+	}
+
+	return pCommon.BlankString
+}
+
 type stageContextKey struct{}
 
 func WithStage(ctx context.Context, stage string) context.Context {
@@ -202,7 +228,11 @@ func OnLlmTiming(ctx context.Context, llm dataobject.TLlm, stream bool, lastToke
 	if lastTokenUsage != nil {
 		timing.PromptTokens = lastTokenUsage.PromptTokens
 		timing.CachedTokens = lastTokenUsage.CachedPromptTokens()
+		timing.CompletionTokens = lastTokenUsage.CompletionTokens
 	}
+
+	// 按轮累加 token 用量:供前端「输出」面板展示(agent/model/prompt/completion/cache/miss/rate)
+	recordTurnUsage(ctx, llm.GetModelName(), timing.PromptTokens, timing.CompletionTokens, timing.CachedTokens)
 
 	result := "ok"
 	if err != nil {

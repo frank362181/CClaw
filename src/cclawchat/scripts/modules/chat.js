@@ -8,6 +8,7 @@
 
 import { State } from './state.js';
 import { API } from './api.js';
+import { NOTICE_LEVEL } from './codes.js';
 import { getInitials, formatTime, formatDate, truncate, escapeHtml } from '../utils/helper.js';
 
 // 发送/中断按钮图标:使用内联 SVG 而非文本字形(➤/⏹ + 变体选择符),
@@ -232,7 +233,8 @@ export const ChatPage = {
                     const nl = document.createElement('div');
                     nl.className = 'notice-list';
                     msg.notices.forEach(n => {
-                        const alert = n.level === 'error';
+                        // level 取自后端 ChatNoticeLevelError（codes.js NOTICE_LEVEL），不猜字面量
+                        const alert = n.level === NOTICE_LEVEL.ERROR;
                         const it = document.createElement('div');
                         it.className = alert ? 'stream-notice alert-error' : 'stream-notice';
                         it.textContent = `${alert ? '⛔' : '⚠️'} ${n.msg || ''}`;
@@ -524,7 +526,7 @@ export const ChatPage = {
             bubble.appendChild(list);
         }
         let item = list.querySelector(`.stream-notice[data-code="${notice.code}"]`);
-        const isAlert = notice.level === 'error'; // 错误级告警:用户可自行处理的错误(欠费/密钥/内容合规等)
+        const isAlert = notice.level === NOTICE_LEVEL.ERROR; // 错误级告警:用户可自行处理的错误(欠费/密钥/内容合规等)
         if (!item) {
             item = document.createElement('div');
             item.dataset.code = notice.code;

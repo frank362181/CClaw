@@ -2,6 +2,7 @@ import { API } from './api.js';
 import { State } from './state.js';
 import { ChatPage } from './chat.js';
 import { genId } from '../utils/helper.js';
+import { STATUS } from './codes.js';
 
 // 中断兜底超时：通知后端中断后，若后端未及时关闭流，超时后本地中止以保证“立即停止”。
 const INTERRUPT_FALLBACK_MS = 3000;
@@ -94,7 +95,8 @@ export const StreamEngine = {
 
                 // 计划待审批:在气泡内渲染"执行 / 取消"。
                 // 注意不能在这里结束流 —— 用户点"执行"后,同一个 SSE 连接会继续推送执行事件。
-                if (status?.status === 'plan.approval') {
+                // 状态码取自后端 OnPlanApproval 下发的 plan.approval（见 codes.js STATUS）
+                if (status?.status === STATUS.PLAN_APPROVAL) {
                     ChatPage.showPlanApproval(msgId, turnId, status?.negId);
                 }
             },
@@ -116,6 +118,15 @@ export const StreamEngine = {
                 if (!isCurrent()) return;
                 State.updateMessageNotice(convId, msgId, notice);
                 ChatPage.updateStreamingNotice(msgId, notice);
+            },
+            usage => {
+                // 本轮 token 用量(后端收尾时下发):广播给「我的工作台」下方的「输出」面板
+                if (!isCurrent()) return;
+                try {
+                    window.dispatchEvent(new CustomEvent('cclaw:token-usage', {
+                        detail: { ...usage, turnId: usage?.turnId || turnId, convId },
+                    }));
+                } catch (_) { /* 面板不存在/环境不支持时忽略 */ }
             },
         );
         return { msgId, cancel: () => this.cancel(turnId) };

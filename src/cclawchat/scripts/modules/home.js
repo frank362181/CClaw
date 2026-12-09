@@ -18,23 +18,28 @@ import { API } from './api.js';
 import { CONFIG } from './config.js';
 
 /* ---------- 内容页定义 ----------
-   npa：默认落地页；settings：右上角用户菜单入口（点击后替换主内容区显示） */
+   npa：默认落地页（左内容 + 右聊天左右分栏）；
+   settings：右上角用户菜单入口，fullscreen=true → 打开时占满整个页面
+   （隐藏右侧聊天面板），返回工作台时恢复分栏与聊天。 */
 const MENUS = {
-    npa: { id: 'npa', label: '我的项目', title: '我的项目' },
-    settings: { id: 'settings', label: '系统设置', title: '系统设置' },
+    npa: { id: 'npa', label: '我的工作台', title: '我的工作台', fullscreen: false },
+    settings: { id: 'settings', label: '系统设置', title: '系统设置', fullscreen: true },
 };
 
 /* 登录后的默认落地页：我的项目 */
 const DEFAULT_MENU = 'npa';
 
 /* ---------- 系统设置：Agents / Skills 展示数据（MCP / Storages / Knowledge 暂无后端数据） ---------- */
-/* Agents 本地示例数据：后端不可用或 Mock 模式下降级使用（真实数据来自 GET /api/agents） */
-const AGENTS_FALLBACK = [
-    { id: 'assistant', name: '通用助手', icon: '🤖', desc: '日常问答与通用任务处理', model: 'cclaw-gpt-4o', status: '运行中', default: true },
-    { id: 'npa-manager', name: '不良资产管理', icon: '🏦', desc: '不良资产处置、分析与进度跟踪', model: 'cclaw-gpt-4o', status: '运行中', default: false },
-    { id: 'data-analyst', name: '数据分析', icon: '📊', desc: '数据统计、洞察与可视化', model: 'cclaw-gpt-4o-mini', status: '运行中', default: false },
-    { id: 'report-writer', name: '报告撰写', icon: '📝', desc: '自动生成结构化业务报告', model: 'cclaw-gpt-4o-mini', status: '已暂停', default: false },
-    { id: 'risk-watch', name: '风险预警', icon: '⚠️', desc: '实时监控风险并生成预警', model: 'cclaw-gpt-4o', status: '运行中', default: false },
+/*
+ * 纯演示数据（仅 CONFIG.ENABLE_MOCK=true 时使用）。
+ * 重要：这里的 id / 模型名**故意**带 mock- 前缀，不伪装成后端编码值
+ * （真实 AgentId 形如 agent_001，模型名来自 agent 配置如 deepseek-v4-pro）。
+ * 旧版把「assistant / npa-manager / cclaw-gpt-4o」当作真实 id 展示，
+ * 一旦后端拉取失败降级到这份数据，详情页保存就会拿假 id 去提交（4001/4002）。
+ */
+const MOCK_AGENTS = [
+    { id: 'mock-agent-1', name: '通用助手（示例）', icon: '🤖', desc: '日常问答与通用任务处理', model: 'mock-model', disabled: false, status: '运行中', default: true },
+    { id: 'mock-agent-2', name: '数据分析（示例）', icon: '📊', desc: '数据统计、洞察与可视化', model: 'mock-model', disabled: false, status: '运行中', default: false },
 ];
 
 /* 智能体详情 Tab 页签定义 */
@@ -82,17 +87,17 @@ const AGENT_FORM_REQUIRED = {
     PrimaryModel: '主模型',
 };
 
-const SKILLS = [
-    { id: 'code-search', name: '代码搜索', icon: '🔍', desc: '在工作区中检索代码与文档', enabled: true },
-    { id: 'web-fetch', name: '网页抓取', icon: '🌐', desc: '抓取并解析网页内容', enabled: true },
-    { id: 'data-viz', name: '数据可视化', icon: '📈', desc: '将数据渲染为图表', enabled: true },
-    { id: 'file-parse', name: '文件解析', icon: '📄', desc: '解析 JSON / CSV / 文本文件', enabled: true },
-    { id: 'memory', name: '记忆管理', icon: '🧠', desc: '跨会话持久化知识与偏好', enabled: true },
-    { id: 'scheduler', name: '定时任务', icon: '⏰', desc: '按计划自动执行任务', enabled: false },
+const MOCK_SKILLS = [
+    { id: 'mock-skill-1', name: '代码搜索（示例）', icon: '🔍', desc: '在工作区中检索代码与文档', enabled: true },
+    { id: 'mock-skill-2', name: '网页抓取（示例）', icon: '🌐', desc: '抓取并解析网页内容', enabled: true },
+    { id: 'mock-skill-3', name: '定时任务（示例）', icon: '⏰', desc: '按计划自动执行任务', enabled: false },
 ];
 
-/* ========== 我的项目（NPA）：数据与本地存储 ========== */
+/* ========== 我的工作台（NPA）：数据与本地存储 ========== */
 const NPA_STORAGE_PREFIX = 'cclaw_npa_data:';
+
+/* 「输出」面板：每轮对话的 token 用量最多保留多少行（超出丢弃最旧的） */
+const TOKEN_USAGE_MAX_ROWS = 50;
 
 const NPA_SEED = [
     { name: '某地产集团不良资产包', defaultCount: 156, totalAmount: 32000, recoveredAmount: 8600, progress: 27, createdDate: '2026-03-12', households: [
@@ -236,6 +241,10 @@ function normalizeAgent(agent) {
         icon: String(agent.ImageEmoji || agent.imageEmoji || '🤖'),
         desc: String(agent.Description || agent.description || agent.Workspace || agent.workspace || ''),
         model: String(agent.PrimaryModel || agent.primaryModel || '—'),
+        // disabled 是唯一事实（对应后端 TAgent.Disabled）；status 只是**展示文案**，
+        // 不参与任何业务判断 —— 旧代码用 status === '已暂停' 反推 Disabled 提交后端，
+        // 中文文案一变就会把启用/禁用写反。
+        disabled,
         status: disabled ? '已暂停' : '运行中',
         // 默认 Agent 标记：兼容后端字段 is_default / IsDefault
         default: toBool(agent.is_default ?? agent.IsDefault),
@@ -291,15 +300,22 @@ export const HomePage = {
     skillsFilter: 'all',
     agents: null,          // 智能体列表（null=尚未加载，由后端接口填充）
     agentsLoading: false,  // 防止重复并发加载
+    agentsError: '',       // 智能体列表加载失败原因（非空时展示错误空状态，不降级伪造数据）
     currentAgentDetail: null, // 当前智能体详情（null=不在详情页）
     currentAgentTab: 'basic', // 详情页当前激活页签（basic / workspace）
     startupFilesCache: null,  // 当前智能体启动文件清单缓存 { agentId, list }（离开详情页/切换 agent 时失效）
     skills: null,             // 技能列表（null=尚未加载，由后端 GetSkills 填充；公司级，非按 agent）
+    skillsError: '',          // 技能列表加载失败原因（同上）
     _skillsLoadPromise: null, // 进行中的技能列表加载 Promise（去重 + 供等待）
     npaProjects: [],
     pendingDeleteId: null,
     currentHousehold: null,
     currentFileText: '',
+    _layoutFullscreen: false, // 当前是否处于全屏沉浸页（系统设置）；用于只在真正切换时通知外部
+
+    // 「输出」面板：每轮聊天的 token 用量（最新在前，最多保留 TOKEN_USAGE_MAX_ROWS 条）
+    tokenUsageRows: [],
+    _onTokenUsage: null,
 
     /**
      * 初始化组件
@@ -477,7 +493,12 @@ export const HomePage = {
             if (e.target === this.els.editProfileModal) this.closeEditProfileModal();
         });
 
-        // 默认展示首个菜单（我的项目）
+        // 下框「输出」面板：接收聊天链路广播的本轮 token 用量。
+        // 数据由 stream.js 在收到后端 usage 事件后 dispatch（window 级事件，跨组件解耦）。
+        this._onTokenUsage = (e) => this.appendTokenUsage(e.detail);
+        window.addEventListener('cclaw:token-usage', this._onTokenUsage);
+
+        // 默认展示首个菜单（我的工作台）
         this.selectMenu(DEFAULT_MENU);
     },
 
@@ -522,6 +543,9 @@ export const HomePage = {
         // 面包屑：不在默认页时「首页」可点击一键返回我的项目
         this._syncBreadcrumb();
 
+        // 布局模式：系统设置等沉浸式页面占满整个页面（并通知外部隐藏聊天面板）
+        this._applyLayoutMode(menu);
+
         // 高亮用户菜单中的系统设置入口
         this.els.btnSystemSettings.classList.toggle('active', menu.id === 'settings');
 
@@ -530,12 +554,16 @@ export const HomePage = {
 
         // 渲染核心内容区
         if (menu.id === 'settings') {
+            // 系统设置是单列滚动页:取消上下分栏
+            this.els.contentView.classList.remove('content-view--split');
             this.els.contentView.innerHTML = this.renderSettings();
             // 智能体列表来自后端，异步加载完成后原地刷新该区块
             this._loadSettingsAgents();
             // 技能列表来自后端 GetSkills（agent 详情页工作空间页签使用），异步加载一次并缓存
             this._loadSettingsSkills();
         } else {
+            // 我的项目:上下分栏(上 70% / 下 30%),两框各自滚动
+            this.els.contentView.classList.add('content-view--split');
             this.els.contentView.innerHTML = this.renderNpa();
         }
     },
@@ -544,6 +572,29 @@ export const HomePage = {
     backToDefaultMenu() {
         if (this.currentMenu === DEFAULT_MENU && !this.currentAgentDetail) return;
         this.selectMenu(DEFAULT_MENU);
+    },
+
+    /**
+     * 应用布局模式（分栏 / 全屏）。
+     * - fullscreen=true：home-page 宿主占满 #app，并通过 onLayoutModeChange 通知
+     *   main.js 隐藏右侧聊天面板（HomePage 不直接依赖 ChatPage，保持低耦合）。
+     * - fullscreen=false：恢复样式表里的分栏宽度，并重新显示聊天面板（消息/滚动
+     *   位置都在 State / 组件里，不会被销毁）。
+     * @param {{fullscreen?: boolean}} menu
+     */
+    _applyLayoutMode(menu) {
+        const fullscreen = Boolean(menu?.fullscreen);
+        if (this._layoutFullscreen === fullscreen) return;
+        this._layoutFullscreen = fullscreen;
+
+        // 宿主 class：index.html 里 `#app > home-page.home-page--fullscreen` 占满整行
+        this.comp.el.classList.toggle('home-page--fullscreen', fullscreen);
+
+        try {
+            this.handlers.onLayoutModeChange?.(fullscreen);
+        } catch (err) {
+            console.warn('[Layout] 切换全屏/分栏失败：', err);
+        }
     },
 
     /* 返回进入当前页之前的页面；无来源记录时回到默认页（我的项目） */
@@ -629,10 +680,14 @@ export const HomePage = {
 
     /* ========== 系统设置：Agents 数据加载（后端优先） ========== */
 
-    /* 渲染智能体卡片区（含加载 / 空状态） */
+    /* 渲染智能体卡片区（含加载 / 空状态 / 错误状态） */
     _renderAgentCards() {
         if (this.agents === null) {
             return '<div class="settings-state">正在加载智能体列表…</div>';
+        }
+        if (this.agentsError) {
+            // 后端不可用时不再展示伪造的示例 Agent（假 id 会被带到详情页保存请求）
+            return `<div class="settings-state">无法获取智能体列表：${escapeHtml(this.agentsError)}</div>`;
         }
         if (this.agents.length === 0) {
             return '<div class="settings-state">暂无智能体</div>';
@@ -650,16 +705,19 @@ export const HomePage = {
                 <div class="card-desc">${escapeHtml(a.desc)}</div>
                 <div class="card-meta">模型：${escapeHtml(a.model)}</div>
                 <div class="card-status">
-                    <span class="card-status-dot ${a.status === '运行中' ? 'on' : 'off'}"></span>${escapeHtml(a.status)}
+                    <span class="card-status-dot ${a.disabled ? 'off' : 'on'}"></span>${escapeHtml(a.status)}
                 </div>
             </div>
         `;
     },
 
-    /* 渲染技能卡片区（含加载 / 空状态；数据来自后端 GetSkills，按当前登录用户 owner 过滤） */
+    /* 渲染技能卡片区（含加载 / 空状态 / 错误状态；数据来自后端 GetSkills，按当前登录用户 owner 过滤） */
     _renderSkillCards() {
         if (this.skills === null) {
             return '<div class="settings-state">正在加载技能列表…</div>';
+        }
+        if (this.skillsError) {
+            return `<div class="settings-state">无法获取技能列表：${escapeHtml(this.skillsError)}</div>`;
         }
         if (this.skills.length === 0) {
             return '<div class="settings-state">暂无技能</div>';
@@ -693,15 +751,19 @@ export const HomePage = {
         this.agentsLoading = true;
         try {
             if (CONFIG.ENABLE_MOCK) {
-                this.agents = AGENTS_FALLBACK;
+                // mock 数据已是卡片模型结构（不做 normalizeAgent：那是后端字段归一化）
+                this.agents = MOCK_AGENTS.map(a => ({ ...a }));
             } else {
                 try {
                     const list = await API.getAgents(State.user?.token);
                     // 后端返回空列表时展示空状态（不混入示例数据）
                     this.agents = (Array.isArray(list) ? list : []).map(normalizeAgent).filter(Boolean);
+                    this.agentsError = '';
                 } catch (error) {
-                    console.warn('[Agents] 获取智能体列表失败，使用本地示例数据：', error);
-                    this.agents = AGENTS_FALLBACK;
+                    // 失败时保持空列表 + 错误提示：宁可显示“拉不到”，也不展示不存在的 AgentId
+                    console.warn('[Agents] 获取智能体列表失败：', error);
+                    this.agents = [];
+                    this.agentsError = error?.message || '后端不可用';
                 }
             }
         } finally {
@@ -718,7 +780,7 @@ export const HomePage = {
      */
     _syncAgentEmoji() {
         const list = Array.isArray(this.agents) ? this.agents : [];
-        const running = list.filter(a => a.status !== '已暂停');
+        const running = list.filter(a => !a.disabled);
         const def = running.find(a => a.default) || running[0] || list[0];
         if (def && def.icon) {
             State.agentEmoji = def.icon;
@@ -761,14 +823,16 @@ export const HomePage = {
         this._skillsLoadPromise = (async () => {
             try {
                 if (CONFIG.ENABLE_MOCK) {
-                    this.skills = SKILLS.map(normalizeSkill);
+                    this.skills = MOCK_SKILLS.map(normalizeSkill);
                 } else {
                     try {
                         const list = await API.getSkills(State.user?.token);
                         this.skills = (Array.isArray(list) ? list : []).map(normalizeSkill).filter(Boolean);
+                        this.skillsError = '';
                     } catch (error) {
-                        console.warn('[Skills] 获取技能列表失败，使用本地示例数据：', error);
-                        this.skills = SKILLS.map(normalizeSkill);
+                        console.warn('[Skills] 获取技能列表失败：', error);
+                        this.skills = [];
+                        this.skillsError = error?.message || '后端不可用';
                     }
                 }
             } finally {
@@ -817,7 +881,7 @@ export const HomePage = {
                     <div class="agent-detail-brief">
                         <div class="agent-detail-name">
                             ${escapeHtml(agent.name)}${agent.default ? '<span class="card-badge">默认</span>' : ''}
-                            <span class="agent-status-dot ${agent.status === '运行中' ? 'on' : 'off'}" title="${escapeHtml(agent.status)}"></span>
+                            <span class="agent-status-dot ${agent.disabled ? 'off' : 'on'}" title="${escapeHtml(agent.status)}"></span>
                         </div>
                         <div class="agent-detail-desc">
                             ${escapeHtml(agent.desc)}
@@ -1242,7 +1306,8 @@ export const HomePage = {
             PrimaryModel: agent.model,
             ImageEmoji: agent.icon,
             IsDefault: agent.default,
-            Disabled: agent.status === '已暂停',
+            // 直接取布尔事实，不再从中文展示文案反推
+            Disabled: Boolean(agent.disabled),
         };
     },
 
@@ -1347,13 +1412,15 @@ export const HomePage = {
             : `<tr><td colspan="9" class="npa-empty">暂无项目，点击右上角「新建项目」创建</td></tr>`;
 
         return `
+            <div class="npa-split">
+            <div class="npa-pane npa-pane-top">
             <div class="stat-grid">
                 ${statsHtml}
             </div>
 
             <div class="content-toolbar">
                 <div class="content-title-block">
-                    <h2>我的项目</h2>
+                    <h2>我的工作台</h2>
                     <p>以项目维度管理资产项目，跟踪违约户数、资产规模与分析进度。</p>
                 </div>
                 <div class="toolbar-actions">
@@ -1382,7 +1449,137 @@ export const HomePage = {
                     </tbody>
                 </table>
             </div>
+            </div>
+
+            <!-- 下框:占整体高度 30% 的「输出」面板。
+                 内容为每轮聊天的 token 用量(agent/model/prompt/completion/cache/miss/命中率),
+                 由 stream.js 广播的 cclaw:token-usage 事件驱动渲染。 -->
+            <section class="npa-pane npa-pane-bottom" id="npaBottomFrame" aria-label="输出">
+                <div class="npa-pane-bottom-head">
+                    <span>输出</span>
+                    <span class="npa-pane-bottom-hint">最近 ${this.tokenUsageRows.length} 次对话 · 输入=Prompt，输出=Completion，命中率=缓存/输入</span>
+                </div>
+                <div class="npa-pane-bottom-body" id="npaBottomFrameBody">
+                    ${this._renderTokenUsageHtml()}
+                </div>
+            </section>
+            </div>
         `;
+    },
+
+    /* ========== 「输出」面板：每轮聊天的 token 用量 ========== */
+
+    /**
+     * 时间格式：YYYY-MM-DD HH:mm:ss。
+     * 「输出」面板可能跨天使用，只给 HH:mm:ss 无法判断是哪天，故带上日期；
+     * 固定宽度 + tabular-nums，保证列内数字对齐。
+     */
+    _formatUsageTime(sec) {
+        const d = new Date((Number(sec) || Math.floor(Date.now() / 1000)) * 1000);
+        const p = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    },
+
+    /** 转义：agent/model 来自后端，仍然按文本渲染，避免注入 */
+    _esc(text) {
+        return String(text == null ? '' : text)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    },
+
+    /**
+     * 渲染「输出」面板内容。
+     * 始终输出表头（列名/列宽一开始就固定下来），只把 tbody 换成占位行 ——
+     * 这样启动时就能看到本轮会输出哪些列，且首条数据到达时不会发生列宽跳变。
+     */
+    _renderTokenUsageHtml() {
+        const rows = this.tokenUsageRows || [];
+
+        const body = rows.length
+            ? rows.map((r) => {
+                const rateClass = r.rate >= 60 ? 'is-good' : (r.rate >= 20 ? 'is-mid' : 'is-low');
+                return `<tr title="turnId: ${this._esc(r.turnId)}｜调用 ${r.calls} 次">
+                <td class="npa-usage-time">${this._formatUsageTime(r.at)}</td>
+                <td class="npa-usage-agent" title="${this._esc(r.agent)}">${this._esc(r.agent)}</td>
+                <td class="npa-usage-model" title="${this._esc(r.model)}">${this._esc(r.model)}</td>
+                <td class="npa-usage-num">${r.prompt}</td>
+                <td class="npa-usage-num">${r.completion}</td>
+                <td class="npa-usage-num">${r.cached}</td>
+                <td class="npa-usage-num">${r.miss}</td>
+                <td class="npa-usage-rate npa-usage-num ${rateClass}">${r.rate.toFixed(1)}%</td>
+                <td class="npa-usage-num npa-usage-total">${r.total}</td>
+            </tr>`;
+            }).join('')
+            : `<tr class="npa-usage-empty">
+                <td colspan="9">暂无输出：每轮聊天结束后，这里会追加一行 token 用量。</td>
+            </tr>`;
+
+        // 列宽用 colgroup 固定（配合 CSS table-layout: fixed）——
+        // 否则 Model 这种长文本列会把宽度都吃掉，数字列被挤得很散。
+        return `<table class="npa-usage-table">
+            <colgroup>
+                <col class="npa-usage-col-time" />
+                <col class="npa-usage-col-agent" />
+                <col class="npa-usage-col-model" />
+                <col class="npa-usage-col-num" />
+                <col class="npa-usage-col-num" />
+                <col class="npa-usage-col-num" />
+                <col class="npa-usage-col-num" />
+                <col class="npa-usage-col-num" />
+                <col class="npa-usage-col-num" />
+            </colgroup>
+            <thead>
+                <tr>
+                    <th title="本轮结束时间（YYYY-MM-DD HH:mm:ss）">时间</th>
+                    <th title="Agent：实际处理本轮的智能体">Agent</th>
+                    <th title="Model：实际调用的模型名">Model</th>
+                    <th class="npa-usage-num" title="输入（Prompt）：本轮发给模型的全部上下文 token＝系统提示＋历史对话＋工具定义＋本轮提问，所以通常远大于输出">输入</th>
+                    <th class="npa-usage-num" title="输出（Completion）：本轮模型生成的 token（含思考内容与工具调用参数），即模型真正“写”出来的量；回答越短该值越小">输出</th>
+                    <th class="npa-usage-num" title="缓存（Cache）：输入中被服务端前缀缓存命中的 token，这部分更便宜、更快">缓存</th>
+                    <th class="npa-usage-num" title="未命中（Miss）：输入中需要重新计算的 token＝输入－缓存">未命中</th>
+                    <th class="npa-usage-num" title="命中率＝缓存 ÷ 输入">命中率</th>
+                    <th class="npa-usage-num" title="合计＝输入＋输出（本轮实际消耗的 token 总量）">合计</th>
+                </tr>
+            </thead>
+            <tbody>${body}</tbody>
+        </table>`;
+    },
+
+    /**
+     * 接收一轮聊天结束后的 token 用量（由 stream.js 广播）。
+     * @param {{turnId?:string,agent?:string,model?:string,models?:string[],prompt?:number,
+     *          completion?:number,cached?:number,miss?:number,total?:number,rate?:number,
+     *          calls?:number,at?:number}} usage
+     */
+    appendTokenUsage(usage) {
+        if (!usage) return;
+
+        const prompt = Number(usage.prompt) || 0;
+        const cached = Math.min(Number(usage.cached) || 0, prompt);
+        const row = {
+            turnId: usage.turnId || '',
+            at: Number(usage.at) || Math.floor(Date.now() / 1000),
+            agent: usage.agent || 'unknown',
+            model: usage.model || (Array.isArray(usage.models) ? usage.models.join(', ') : '') || '-',
+            prompt,
+            completion: Number(usage.completion) || 0,
+            cached,
+            miss: Number(usage.miss) >= 0 ? Number(usage.miss) : Math.max(0, prompt - cached),
+            rate: Number(usage.rate) || 0,
+            total: Number(usage.total) || (prompt + (Number(usage.completion) || 0)),
+            calls: Number(usage.calls) || 0,
+        };
+
+        this.tokenUsageRows.unshift(row);
+        if (this.tokenUsageRows.length > TOKEN_USAGE_MAX_ROWS) {
+            this.tokenUsageRows.length = TOKEN_USAGE_MAX_ROWS;
+        }
+
+        // 只更新下框，避免整页重渲染（表格展开状态/滚动位置都不受影响）
+        const host = this.comp?.query('#npaBottomFrameBody');
+        const hint = this.comp?.query('.npa-pane-bottom-hint');
+        if (host) host.innerHTML = this._renderTokenUsageHtml();
+        if (hint) hint.textContent = `最近 ${this.tokenUsageRows.length} 次对话 · 输入=Prompt，输出=Completion，命中率=缓存/输入`;
     },
 
     openNpaCreate() {
@@ -1687,9 +1884,11 @@ export const HomePage = {
         // 清空智能体缓存：切换登录用户后按新用户重新拉取（避免跨用户数据残留）
         this.agents = null;
         this.agentsLoading = false;
+        this.agentsError = '';
         this.currentAgentDetail = null;
         this.startupFilesCache = null; // 切换登录用户后按新用户重新拉取（避免跨用户残留）
         this.skills = null;            // 技能列表（公司级）切换用户后重新拉取（避免跨用户残留）
+        this.skillsError = '';
         this._skillsLoadPromise = null;
         this.menuHistory = [];         // 清空页面来源栈，避免跨用户残留
         this.updateUserInfo('');

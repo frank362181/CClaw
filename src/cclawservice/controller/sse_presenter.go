@@ -24,6 +24,7 @@ import (
 	cCommon "my.favorite/cclawservice/common"
 	myException "my.favorite/cclawservice/exception"
 	hCommon "my.favorite/cclawservice/harness/common"
+	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/platformutility/apperr"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/concurrency"
@@ -50,6 +51,7 @@ type SSEPresenter struct {
 	timedOut       bool      // 看门狗已主动终止:Fail 不再重复报错
 	dead           bool      // 客户端是否已经断开
 	streamed       bool      // 是否下发过 **正式正文**(不包含思考/工具事件)
+	usageEmitted   bool      // token 用量事件是否已下发(每轮只发一次)
 
 	runningTools map[int]struct{}
 
@@ -192,6 +194,9 @@ func (p *SSEPresenter) OnFinishReason(reason string) {
 }
 
 func (p *SSEPresenter) Done() {
+	// 收尾前先下发本轮 token 用量(前端「输出」面板使用),必须早于 [DONE],否则解析器已收尾
+	p.emitUsage()
+
 	p.emit("message", "[DONE]")
 }
 
@@ -202,6 +207,9 @@ func (p *SSEPresenter) Done() {
 // - 已输出正文 -> 先提示可能不完整,再按需给出可行的错误文案,最后[DONE]
 // - 尚未输出任何正文 -> 发error事件,notify前端用醒目样式渲染
 func (p *SSEPresenter) Fail(err error) {
+	// 失败收尾也把已产生的用量发下去(用户仍然能看到本轮花了多少 token)
+	p.emitUsage()
+
 	p.lock.Lock()
 	dead, streamed, timedOut := p.dead, p.streamed, p.timedOut
 	p.lock.Unlock()
@@ -266,6 +274,28 @@ func (p *SSEPresenter) Close() {
 }
 
 // ================================ private functions & methods ====================================
+
+// emitUsage 把本轮 token 用量下发给前端「输出」面板。
+// 数据来源:observatory 按 turnId 累加的 usage(每次上游调用结束时写入)。
+// 每轮只发一次;无用量(纯前端错误/未调用上游)时静默跳过。
+func (p *SSEPresenter) emitUsage() {
+	p.lock.Lock()
+	if p.usageEmitted {
+		p.lock.Unlock()
+		return
+	}
+	p.usageEmitted = true
+	p.lock.Unlock()
+
+	usage, ok := observatory.TurnUsageOf(p.chatTurnID)
+	if !ok {
+		return
+	}
+
+	p.emit("usage", gin.H{
+		"usage": usage,
+	})
+}
 
 // 串行写出一个SSE事件
 func (p *SSEPresenter) emit(name string, payload any) {

@@ -1774,6 +1774,183 @@ body {
     padding: var(--space-sm) var(--space-md);
 }
 
+/* 上下分栏模式（我的项目）：整页不再整体滚动，改由上下两框各自滚动 */
+.content-view.content-view--split {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+/* 分栏容器：上框 70%、下框 30%（相对内容区可用高度） */
+.npa-split {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    height: 100%;
+    min-height: 0;
+}
+
+.npa-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-radius: var(--radius-md);
+}
+
+/* 上框：统计卡 + 工具栏 + 项目表格，内部滚动 */
+.npa-pane-top {
+    flex: 1 1 70%;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-right: 2px; /* 给滚动条留出空隙，避免压住卡片右边缘 */
+}
+
+/* 下框：预留容器（后续嵌入 iframe / 详情区），固定占 30% */
+.npa-pane-bottom {
+    flex: 0 0 30%;
+    overflow: hidden;
+    background: var(--color-bg-white);
+    border: 1px dashed var(--color-border);
+}
+
+.npa-pane-bottom-head {
+    flex-shrink: 0;
+    height: 32px;
+    padding: 0 var(--space-md);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-sm);
+    border-bottom: 1px solid var(--color-border);
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    color: var(--color-text-secondary);
+    background: var(--color-bg-page);
+}
+
+.npa-pane-bottom-hint {
+    font-weight: 400;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+}
+
+/* ---------- 「输出」面板：token 用量表 ---------- */
+.npa-usage-table {
+    width: 100%;
+    /* 固定列宽布局：否则 Model/Agent 这类长文本列会把宽度全吃掉，
+       右侧数字列被拉得很散、命中率列名与数值也对不上。 */
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+}
+
+/* 列宽（与 home.js 里 colgroup 的 class 一一对应；
+   「YYYY-MM-DD HH:mm:ss」在 12px 字号下需要 148px 才不会被省略号截断） */
+.npa-usage-col-time { width: 148px; }
+.npa-usage-col-agent { width: 78px; }
+.npa-usage-col-model { width: 120px; }
+.npa-usage-col-num { width: 60px; }
+
+.npa-usage-table th,
+.npa-usage-table td {
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--color-border);
+    text-align: left;
+    white-space: nowrap;
+    /* 固定列宽后统一省略号，完整内容靠 title 提示 */
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.npa-usage-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--color-bg-page);
+    font-weight: 600;
+    color: var(--color-text-secondary);
+}
+
+.npa-usage-table tbody tr:hover {
+    background: var(--color-bg-page);
+}
+
+.npa-usage-num {
+    text-align: right !important;
+    font-variant-numeric: tabular-nums;
+}
+
+.npa-usage-time {
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.npa-usage-total {
+    font-weight: 600;
+}
+
+/* 命中率与其它数字列同口径右对齐（列名 th 用的是 .npa-usage-num，
+   旧实现 td 只有 .npa-usage-rate → 左对齐，看着像“列名和值没对齐”） */
+.npa-usage-rate {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 无数据占位行：表头照常显示（列一开始就固定），这里只提示“还没有数据” */
+.npa-usage-empty td {
+    color: var(--color-text-muted);
+    text-align: left;
+    padding: 10px 8px;
+    white-space: normal;
+}
+
+/* 缓存命中率分级：>=60% 好 / >=20% 中 / 其余低 */
+.npa-usage-rate.is-good {
+    color: #1e874b;
+    font-weight: 600;
+}
+
+.npa-usage-rate.is-mid {
+    color: #a8690b;
+}
+
+.npa-usage-rate.is-low {
+    color: #c0392b;
+}
+
+/* 下框内容区：占满剩余高度，内容自己滚动 */
+.npa-pane-bottom-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--space-sm) var(--space-md);
+}
+
+/* 下框内嵌 iframe 时的默认尺寸（供后续接入使用） */
+.npa-bottom-iframe {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    display: block;
+}
+
+.npa-pane-bottom-empty {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: var(--space-sm);
+    color: var(--color-text-muted);
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+}
+
+/* 说明：上下比例固定为 70% : 30%（含窄屏），两框内部各自滚动，
+   不再按断点改比例，避免不同窗口宽度下比例漂移。 */
+
 /* 统计卡片（我的项目等页面共用） */
 .stat-grid {
     display: grid;
