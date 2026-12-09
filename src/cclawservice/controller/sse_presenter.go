@@ -287,7 +287,7 @@ func (p *SSEPresenter) emitUsage() {
 	p.usageEmitted = true
 	p.lock.Unlock()
 
-	usage, ok := observatory.TurnUsageOf(p.chatTurnID)
+	usage, ok := observatory.GetTurnUsage(p.chatTurnID)
 	if !ok {
 		return
 	}

@@ -48,6 +48,46 @@ type TurnUsage struct {
 	UpdatedAt  int64    `json:"at"`
 }
 
+// GetTurnUsage 取某一轮的用量快照;ok=false 表示该轮没有 LLM 用量(或已过期)。
+func GetTurnUsage(turnID string) (TurnUsage, bool) {
+	turnID = strings.TrimSpace(turnID)
+	if turnID == pCommon.BlankString {
+		return TurnUsage{}, false
+	}
+
+	turnUsageRepo.lock.Lock()
+	defer turnUsageRepo.lock.Unlock()
+
+	entry := turnUsageRepo.entries[turnID]
+	if entry == nil {
+		return TurnUsage{}, false
+	}
+	if time.Since(entry.lastSeen) > turnUsageTTL {
+		delete(turnUsageRepo.entries, turnID)
+		return TurnUsage{}, false
+	}
+
+	out := entry.usage
+	if len(entry.models) > 0 {
+		out.Models = make([]string, 0, len(entry.models))
+		for m := range entry.models {
+			out.Models = append(out.Models, m)
+		}
+		sort.Strings(out.Models)
+	}
+
+	out.Miss = out.Prompt - out.Cached
+	if out.Miss < 0 {
+		out.Miss = 0
+	}
+	out.Total = out.Prompt + out.Completion
+	if out.Prompt > 0 {
+		out.Rate = float64(int(float64(out.Cached)/float64(out.Prompt)*1000+0.5)) / 10
+	}
+
+	return out, true
+}
+
 type turnUsageEntry struct {
 	usage    TurnUsage
 	models   map[string]struct{}
@@ -105,46 +145,6 @@ func recordTurnUsage(ctx context.Context, model string, prompt, completion, cach
 	entry.lastSeen = now
 
 	evictTurnUsageLocked(now)
-}
-
-// TurnUsageOf 取某一轮的用量快照;ok=false 表示该轮没有 LLM 用量(或已过期)。
-func TurnUsageOf(turnID string) (TurnUsage, bool) {
-	turnID = strings.TrimSpace(turnID)
-	if turnID == pCommon.BlankString {
-		return TurnUsage{}, false
-	}
-
-	turnUsageRepo.lock.Lock()
-	defer turnUsageRepo.lock.Unlock()
-
-	entry := turnUsageRepo.entries[turnID]
-	if entry == nil {
-		return TurnUsage{}, false
-	}
-	if time.Since(entry.lastSeen) > turnUsageTTL {
-		delete(turnUsageRepo.entries, turnID)
-		return TurnUsage{}, false
-	}
-
-	out := entry.usage
-	if len(entry.models) > 0 {
-		out.Models = make([]string, 0, len(entry.models))
-		for m := range entry.models {
-			out.Models = append(out.Models, m)
-		}
-		sort.Strings(out.Models)
-	}
-
-	out.Miss = out.Prompt - out.Cached
-	if out.Miss < 0 {
-		out.Miss = 0
-	}
-	out.Total = out.Prompt + out.Completion
-	if out.Prompt > 0 {
-		out.Rate = float64(int(float64(out.Cached)/float64(out.Prompt)*1000+0.5)) / 10
-	}
-
-	return out, true
 }
 
 // evictTurnUsageLocked 清理过期条目;条目过多时按最久未更新淘汰。调用方须持锁。
