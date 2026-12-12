@@ -11,10 +11,10 @@ package npa
 
 import (
 	"fmt"
-	"strconv"
+	"regexp"
 	"strings"
 
-	cCommon "my.favorite/cclawservice/common"
+	"my.favorite/cclawservice/biz/common"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -31,16 +31,43 @@ type Finding struct {
 	Fatal  bool // true -> 阻断后续步骤;false -> 仅提示
 }
 
+type VerifyRequest struct {
+	Checks      []string
+	Draft       string
+	MetricsText string
+	ParsedText  string
+
+	MetricsJson string
+	ParsedJson  string
+
+	Spec map[string]string
+}
+
+type VerifyFinding struct {
+	Code   string
+	Detail string
+	Fail   bool
+	Passed bool // true = 检查通过(不产Gap,仅用于日志/可观测)
+}
+
+var (
+	sectionTitles = []string{"基本信息", "合同", "抵质押", "诉讼", "估值", "风险", "结论"}
+	citePattern   = regexp.MustCompile(`\[来源[:：][^\]]{2,80}\]|（来源[:：][^）]{2,80}）|p\.?\s?\d{1,4}`)
+	numberPattern = regexp.MustCompile(`\d[\d,]{3,}`)
+	idCardPattern = regexp.MustCompile(`\b\d{17}[\dXx]\b`)
+	materialLine  = regexp.MustCompile(`共\s*(\d+)\s*份`)
+)
+
 // MaterialsManifestChecker 获取材料的检查器
 // - 有需要OCR的文件 -> 提示(由条件任务 ingest_ocr 补读),不阻断
 // - 清单份数与实际解析份数不一致 -- 阻断
 func MaterialsManifestChecker(fields map[string]string) []Finding {
 	findings := make([]Finding, 0, 2)
 
-	if needOCR := strings.TrimSpace(fields["summary.files_need_ocr"]); needOCR != pCommon.BlankString {
+	if needOCR := strings.TrimSpace(fields["summary.files_need_ocr"]); needOCR != "" {
 		findings = append(findings, Finding{
 			Code:   "ocr_required",
-			Detail: "OCR required: " + pCommon.TruncateRunes(needOCR, 200, cCommon.TruncatedMarker),
+			Detail: "OCR required: " + pCommon.TruncateRunes(needOCR, 200, common.TruncatedMarker),
 		})
 	}
 
@@ -117,20 +144,31 @@ func SaveOKChecker(fields map[string]string) []Finding {
 	return nil
 }
 
-func intField(fields map[string]string, key string) (int, bool) {
-	text, ok := fields[key]
-	if !ok {
-		return 0, false
+// VerifyReport 按 checks 顺序执行；未识别的一律 warn
+func VerifyReport(req VerifyRequest) []VerifyFinding {
+	findings := make([]VerifyFinding, 0, len(req.Checks))
+
+	for _, check := range req.Checks {
+		switch strings.ToLower(strings.TrimSpace(check)) {
+		case "section_complete":
+			findings = append(findings, checkSectionComplete(req.Draft))
+		case "citations_exist":
+			findings = append(findings, checkCitations(req.Draft))
+		case "numbers_traceable":
+			findings = append(findings, checkNumbersTraceable(req.Draft, req.MetricsText+"\n"+req.ParsedText))
+		case "no_invention":
+			findings = append(findings, checkNoInvention(req.Draft, req.MetricsText+"\n"+req.ParsedText))
+		case "materials_consistent":
+			findings = append(findings, checkMaterialsConsistent(req))
+		case "derived_recompute":
+			findings = append(findings, checkDerivedRecompute(req))
+		default:
+			findings = append(findings, VerifyFinding{
+				Code:   "check_not_configured",
+				Detail: "未实现的检查项：" + check,
+			})
+		}
 	}
 
-	value, err := strconv.Atoi(strings.TrimSpace(text))
-	if err != nil {
-		return 0, false
-	}
-
-	return value, true
-}
-
-func boolField(fields map[string]string, key string) bool {
-	return strings.EqualFold(strings.TrimSpace(fields[key]), "true")
+	return findings
 }

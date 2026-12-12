@@ -51,7 +51,7 @@ const (
 type planModeResult struct {
 	NegID    string // 协商的唯一标识
 	Decision planModeDecision
-	Plan     plan_mode.Plan                // planModeRun时有效
+	Plan     chatCommon.Plan               // planModeRun时有效
 	Spec     bizCommon.ISpec               //npa.ReportSpec // planModeRun时有效
 	Answer   string                        // planModeHandled 时作为本轮文本
 	Targets  []plan_mode.NegotiationTarget // 多目标,供展示/审计
@@ -69,7 +69,9 @@ type ChattingService struct {
 	preparer  chatCommon.ITurnPreparer
 	assembler chatCommon.IContextAssembler
 
-	transport   chatCommon.ITransportClient
+	transport         chatCommon.ITransportClient // 简单聊天的transport
+	planModeTransport chatCommon.ITransportClient // plan mode模式下的transport
+
 	syncLooper  *runtime.ToolLoop
 	asyncLooper *runtime.ToolLoop
 
@@ -102,7 +104,8 @@ func GetChattingService(db core.IBaseDatabase, chattingConfig config.ChatConfig,
 	chattingService.chattingConfig = chattingConfig // 设置chatting configurations
 
 	// 1. 传输层
-	transport := runtime.NewTransportClient(hCommon.NonStreamResponseTimeout)
+	transport := runtime.NewTransportClient(hCommon.NonStreamTotalTimeout, hCommon.StreamTotalTimeout)
+	planModeTransport := runtime.NewTransportClient(hCommon.StreamTotalTimeout, hCommon.StreamTotalTimeout)
 
 	// 2. 装配器
 	chattingService.memoryService = ctxmgr.GetMemoryService(db, chattingService.chattingConfig.Chat.SessionRecord)
@@ -112,6 +115,7 @@ func GetChattingService(db core.IBaseDatabase, chattingConfig config.ChatConfig,
 	chattingService.agentConcurrent = concurrency.GetConcurrentAdvance()
 	chattingService.assembler = assembler
 	chattingService.transport = transport
+	chattingService.planModeTransport = planModeTransport                         // plan mode transport
 	chattingService.syncLooper = runtime.NewToolLoop(transport, assembler, false) // 同步执行
 	chattingService.asyncLooper = runtime.NewToolLoop(transport, assembler, true) // 异步执行
 	chattingService.memoryMaintainer = runtime.GetMemoryMaintainer(chattingService.memoryService, transport)
@@ -123,8 +127,15 @@ func GetChattingService(db core.IBaseDatabase, chattingConfig config.ChatConfig,
 
 	// 创建一个plan mode聊天执行器
 	extractors := plan_mode.NewExtractors()
+	tmpMap := biz.GetNpaExtractors()
+	for key, value := range tmpMap {
+		extractors.RegisterExtractor(key, value)
+	}
 	barriers := plan_mode.NewBarrierRepository()
-	biz.RegistryNPABuiltin(extractors, barriers)
+	tmpMap1 := biz.GetNpaBarriers()
+	for key, value := range tmpMap1 {
+		barriers.Registry(key, value)
+	}
 
 	chattingService.planModeEngine = plan_mode.NewPlanModeEngine(plan_mode.PlanModeEngineParams{
 		Config:     chattingService.chattingConfig,
@@ -393,7 +404,7 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 		},
 
 		// 系统工具调用的入口,与当前框架内SKILL.md中定义的工具函数调用保持一致
-		SystemToolInvoker: runtime.NewSOPTurnToolInvoker(turn, sink, probeRules),
+		SystemToolInvoker: plan_mode.NewSOPTurnToolInvoker(turn, sink, probeRules),
 	})
 
 	if outcome.End {
@@ -442,7 +453,7 @@ func (s *ChattingService) finishNegotiation(ctx context.Context, turn *chatCommo
 //   - 追问需要作为一条正常回答出现在会话里,前端才会渲染成气泡
 func (s *ChattingService) runSimpleMode(ctx context.Context, turn *chatCommon.TurnState, sink common.ISink, start time.Time, firstVisibleMs *int64) (chatCommon.Reply, error) {
 	// 执行单元:并发控制 -> 中断登记 -> 超时 -> 建档 -> 装配 -> 生成 -> 收尾记账
-	simpleChatBot := runtime.NewTurnRunner(runtime.TurnRunnerParams{
+	simpleChatBot := runtime.NewSimpleChatBotRunner(runtime.SimpleChatBotRunnerParams{
 		Assembler:   chattingService.assembler,
 		Journal:     chattingService.journal,
 		Maintainer:  chattingService.memoryMaintainer,
@@ -468,7 +479,7 @@ func (s *ChattingService) runSimpleMode(ctx context.Context, turn *chatCommon.Tu
 }
 
 // 执行计划
-func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.TurnState, plan plan_mode.Plan, arg bizCommon.ISpec,
+func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.TurnState, plan chatCommon.Plan, arg bizCommon.ISpec,
 	sink common.ISink, start time.Time, firstVisibleMs *int64) (chatCommon.Reply, error) {
 	if sink == nil {
 		sink = common.NopSink{}
@@ -486,9 +497,9 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 	if s.chattingConfig.Negotiation.RequireApproval {
 		approved := s.awaitApproval(streamCtx, turn, plan, arg, sink)
 
-		status := plan_mode.StatusCanceled
+		status := chatCommon.StatusCanceled
 		if approved {
-			status = plan_mode.PlanStatusApproved
+			status = chatCommon.PlanStatusApproved
 		}
 
 		persistCtx, cancelPersist := context.WithTimeout(context.Background(), time.Second*3)
@@ -512,19 +523,6 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 		}
 	}
 
-	if common.IsDryRun() {
-		answer := "测试所需,执行到这里"
-		sink.OnDelta(answer)
-
-		return chatCommon.Reply{
-			SessionID:    turn.Cmd.SessionId,
-			TurnID:       turn.Cmd.TurnID,
-			Content:      answer,
-			FinishReason: "stop",
-			At:           pCommon.GetDatetimeUtilityInstance().GetCurrentDatetime().Timestamp,
-		}, nil
-	}
-
 	// 3. 并发控制
 	release, err := s.agentConcurrent.TryAcquire(ctx, turn.Agent.AgentId, turn.Agent.MaxConcurrents)
 	if err != nil {
@@ -533,7 +531,7 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 	defer release()
 
 	// 4. 执行超时
-	timeout := time.Duration(pCommon.GetEnvIntDefault(hCommon.ChatRunTimeout, hCommon.AgentRunTimeout)) * time.Second
+	timeout := time.Duration(pCommon.GetEnvIntDefault(hCommon.EnvPlanModeChatRunTimeout, hCommon.PlanModeChatRunTimeout)) * time.Second
 	runCtx, cancel := context.WithTimeout(streamCtx, timeout)
 	defer cancel()
 
@@ -547,18 +545,20 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 		Plan:      plan,
 		Spec:      arg,
 		Sink:      sink,
-		Tool:      runtime.NewSOPTurnToolInvoker(turn, sink, s.toolConfiguredRules),
+		Tool:      plan_mode.NewSOPTurnToolInvoker(turn, sink, s.toolConfiguredRules),
+		LLM:       plan_mode.NewSopLLMInvoker(turn, s.planModeTransport),
+		Checker:   plan_mode.NewSopLLMChecker(turn),
 		StartAt:   start,
 	})
 	if runErr != nil {
-		_ = s.planModeEngine.MarkPlanStatus(runCtx, plan.NegID, plan_mode.StatusFailed)
+		_ = s.planModeEngine.MarkPlanStatus(runCtx, plan.NegID, chatCommon.StatusFailed)
 		return chatCommon.Reply{}, runErr
 	}
 
 	// 收尾 + 结果映射
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		// 覆盖是为了兜住 run 提前返回、状态还没写的窗口
-		_ = s.planModeEngine.MarkPlanStatus(runCtx, plan.NegID, plan_mode.StatusFailed)
+		_ = s.planModeEngine.MarkPlanStatus(runCtx, plan.NegID, chatCommon.StatusFailed)
 		return chatCommon.Reply{}, myException.ChatRunTimeoutKind.Newf("plan executor run after %d seconds", int(timeout.Seconds()))
 	}
 
@@ -579,7 +579,7 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 }
 
 // 阻塞等待审批,true=放行;false=拒绝/超时/被中断
-func (s *ChattingService) awaitApproval(ctx context.Context, turn *chatCommon.TurnState, plan plan_mode.Plan, spec bizCommon.ISpec, sink common.ISink) bool {
+func (s *ChattingService) awaitApproval(ctx context.Context, turn *chatCommon.TurnState, plan chatCommon.Plan, spec bizCommon.ISpec, sink common.ISink) bool {
 	decision, cleanup := security.GetApprovalRegistry().Register(turn.Cmd.Sender, turn.Cmd.TurnID, observatory.InteractiveApprovalPlan)
 	defer cleanup()
 

@@ -11,7 +11,9 @@ import (
 	"sort"
 	"strings"
 
+	"my.favorite/cclawservice/biz/npa"
 	hCommon "my.favorite/cclawservice/harness/common"
+	chatCommon "my.favorite/cclawservice/runtime/common"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -143,9 +145,9 @@ func NeedMoreInfoText(result NegotiationResponse) string {
 	}
 }
 
-func GetTaskLabel(task PlanTask) string {
+func GetTaskLabel(task chatCommon.PlanTask) string {
 	if task.Section != pCommon.BlankString {
-		return task.Section
+		return npa.GetSectionTitle(task.Section)
 	}
 
 	if task.Action != pCommon.BlankString {

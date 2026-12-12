@@ -26,43 +26,9 @@ import (
 	"my.favorite/platformutility/common/hash"
 )
 
-const (
-	defaultMaxTasks        = 32
-	defaultChapterTokens   = 2000     // 章节预算(约 6K中文字符)
-	defaultToolReplyTokens = 8 * 1024 // 工具回执上限(与工具层一致)
-
-	defaultRoundP95   = 8 * time.Second // 无观测数据时的单轮耗时假设
-	mergeTaskIDSuffix = "_merge"
-)
-
-// PlanSummary 一行摘要,用户 UI 对计划进行审批时展示
-func (p Plan) PlanSummary() string {
-	if len(p.Targets) == 0 {
-		return pCommon.BlankString
-	}
-
-	parts := make([]string, 0, len(p.Targets))
-	for _, t := range p.Targets {
-		switch {
-		case !t.Found:
-			reason := strings.TrimSpace(t.Reason)
-			if reason == "" {
-				reason = "未找到材料目录"
-			}
-			parts = append(parts, "⚠️ "+t.Name+"("+reason+")")
-		case t.Primary:
-			parts = append(parts, "✅ "+t.Name+"(主)")
-		default:
-			parts = append(parts, "✅ "+t.Name)
-		}
-	}
-
-	return fmt.Sprintf("共 %d 个目标:%s", len(p.Targets), strings.Join(parts, " / "))
-}
-
 // BuildPlanTargetGap 未命中 / 未执行目标 -> 计划缺口
-func BuildPlanTargetGap(targets []PlanTarget) []Gap {
-	gaps := make([]Gap, 0, len(targets))
+func BuildPlanTargetGap(targets []chatCommon.PlanTarget) []chatCommon.Gap {
+	gaps := make([]chatCommon.Gap, 0, len(targets))
 	index := 0
 	for _, t := range targets {
 		name := strings.TrimSpace(t.Name)
@@ -82,23 +48,23 @@ func BuildPlanTargetGap(targets []PlanTarget) []Gap {
 			reason = "未找到材料目录"
 		}
 
-		gaps = append(gaps, Gap{
+		gaps = append(gaps, chatCommon.Gap{
 			Code:     code,
 			Section:  "target",
 			Detail:   name + ": " + reason,
-			Severity: SeverityWarning,
+			Severity: chatCommon.SeverityWarning,
 		})
 	}
 
 	return gaps
 }
 
-func ToPlanTargets(targets []NegotiationTarget) []PlanTarget {
+func ToPlanTargets(targets []NegotiationTarget) []chatCommon.PlanTarget {
 	if len(targets) == 0 {
 		return nil
 	}
 
-	out := make([]PlanTarget, 0, len(targets))
+	out := make([]chatCommon.PlanTarget, 0, len(targets))
 	for _, t := range targets {
 		reason := t.Reason
 		switch {
@@ -110,7 +76,7 @@ func ToPlanTargets(targets []NegotiationTarget) []PlanTarget {
 			reason = "未找到材料"
 		}
 
-		out = append(out, PlanTarget{
+		out = append(out, chatCommon.PlanTarget{
 			Name:       t.Name,
 			ProjectDir: t.ProjectDir,
 			Found:      t.Found,
@@ -125,46 +91,15 @@ func ToPlanTargets(targets []NegotiationTarget) []PlanTarget {
 // 模版引用:${spec.archive_no} / ${parsed_context.path}
 var templateRefPattern = regexp.MustCompile(`\$\{([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)}`)
 
-// DefaultPlanArguments 默认的计划展开参数
-func DefaultPlanArguments() PlanArguments {
-	return PlanArguments{
-		MaxTasks:           defaultMaxTasks,
-		ChapterTokens:      defaultChapterTokens,
-		ToolReplyTokens:    defaultToolReplyTokens,
-		RoundP95:           defaultRoundP95,
-		SequentialSections: true,
-
-		ScaleSnapshot: cost.DefaultScaleSnapShot(),
-	}
-}
-
-func (args PlanArguments) normalize() PlanArguments {
-	if args.MaxTasks <= 0 {
-		args.MaxTasks = defaultMaxTasks
-	}
-
-	if args.ChapterTokens <= 0 {
-		args.ChapterTokens = defaultChapterTokens
-	}
-
-	if args.ToolReplyTokens <= 0 {
-		args.ToolReplyTokens = defaultToolReplyTokens
-	}
-	if args.RoundP95 <= 0 {
-		args.RoundP95 = defaultRoundP95
-	}
-	return args
-}
-
 // BuildPlanFromSkillSOPOutline 把SKILL.md的SOP outline展开成可执行的计划
-func BuildPlanFromSkillSOPOutline(skillId string, sopSteps []hCommon.SkillSOPStep, spec bizCommon.ISpec, args PlanArguments) (Plan, error) {
-	args = args.normalize()
+func BuildPlanFromSkillSOPOutline(skillId string, sopSteps []hCommon.SkillSOPStep, spec bizCommon.ISpec, args chatCommon.PlanArguments) (chatCommon.Plan, error) {
+	args = args.Normalize()
 
 	// 0.工具集是L3的唯一依据;没有传的话就返回错误
 	if len(args.KnownTools) == 0 {
 		for _, step := range sopSteps {
 			if strings.EqualFold(strings.TrimSpace(step.Kind), hCommon.SOPStepKindTool) {
-				return Plan{}, fmt.Errorf("plan invalid:KnownTools no registry,can not verify")
+				return chatCommon.Plan{}, fmt.Errorf("plan invalid:KnownTools no registry,can not verify")
 			}
 		}
 	}
@@ -176,18 +111,18 @@ func BuildPlanFromSkillSOPOutline(skillId string, sopSteps []hCommon.SkillSOPSte
 			parts = append(parts, issue.String())
 		}
 
-		return Plan{}, fmt.Errorf("plan invalid:%s", strings.Join(parts, ","))
+		return chatCommon.Plan{}, fmt.Errorf("plan invalid:%s", strings.Join(parts, ","))
 	}
 
 	// 2.逐步转换
-	tasks := make([]PlanTask, 0, len(sopSteps))
+	tasks := make([]chatCommon.PlanTask, 0, len(sopSteps))
 	conditional := 0
 
 	for _, step := range sopSteps {
 		kind := getPlanTaskByStepKind(step.Kind)
 		when := strings.TrimSpace(step.When)
 
-		planTask := PlanTask{
+		planTask := chatCommon.PlanTask{
 			ID:          strings.TrimSpace(step.ID),
 			Kind:        kind,
 			Action:      getActionFromSkillSOP(kind, step),
@@ -222,20 +157,20 @@ func BuildPlanFromSkillSOPOutline(skillId string, sopSteps []hCommon.SkillSOPSte
 	}
 
 	if len(tasks) > args.MaxTasks {
-		return Plan{}, fmt.Errorf("plan invalid:task number %d overflow the limit %d", len(tasks), args.MaxTasks)
+		return chatCommon.Plan{}, fmt.Errorf("plan invalid:task number %d overflow the limit %d", len(tasks), args.MaxTasks)
 	}
 
 	// 4. 深度与波次
 	if err := assignDepth(tasks); err != nil {
-		return Plan{}, err
+		return chatCommon.Plan{}, err
 	}
 
-	plan := Plan{SkillID: skillId, Tasks: tasks, Conditional: conditional}
+	plan := chatCommon.Plan{SkillID: skillId, Tasks: tasks, Conditional: conditional}
 	plan.Waves = getWaves(tasks)
 
 	// 5. 模版引用校验(拼错产物名 -> 构建期就报错)
 	if err := validateTemplate(tasks); err != nil {
-		return Plan{}, err
+		return chatCommon.Plan{}, err
 	}
 
 	// 6. 预算估算
@@ -285,18 +220,20 @@ func getContractFromSkillSOP(sopStep hCommon.SkillSOPStep) hCommon.SOPStepContra
 
 // 工具步允许重试(SOP 契约):最多 2 次;LLM /check 一次为佳
 func getMaxTries(kind chatCommon.PlanTaskKind, maxTries int) int {
-	if kind == chatCommon.PlanTaskTool {
-		if maxTries > 0 {
-			return maxTries
-		}
-
-		return 2
+	if maxTries > 0 {
+		return maxTries
 	}
-
-	return 1
+	switch kind {
+	case chatCommon.PlanTaskTool:
+		return 2
+	case chatCommon.PlanTaskLLM:
+		return 2 // 至少重试 1 次,超时/限流/5XX 在长文本很常见
+	default:
+		return 1
+	}
 }
 
-func getWaves(tasks []PlanTask) int {
+func getWaves(tasks []chatCommon.PlanTask) int {
 	waves := 0
 	for _, task := range tasks {
 		// 条件任务占也占一个波次:它可能在运行期被激活
@@ -342,11 +279,11 @@ func buildSpecTemplate(template string, fields map[string]string) string {
 * merge:此章节必须按照声明顺序拼接,这是SOP确定性折叠 -- 若交给LLM会引入不确定性,
 * 会让"最后一节顺带产出计划不可读、不可断点"
 **/
-func buildMergeTasks(step hCommon.SkillSOPStep) (PlanTask, bool) {
+func buildMergeTasks(step hCommon.SkillSOPStep) (chatCommon.PlanTask, bool) {
 	parentID := strings.TrimSpace(step.ID)
 	produces := strings.TrimSpace(step.Produces)
 	if produces == pCommon.BlankString {
-		return PlanTask{}, false
+		return chatCommon.PlanTask{}, false
 	}
 
 	needs := make([]string, 0, len(step.Sections))
@@ -357,8 +294,8 @@ func buildMergeTasks(step hCommon.SkillSOPStep) (PlanTask, bool) {
 		}
 	}
 
-	merged := PlanTask{
-		ID:       parentID + mergeTaskIDSuffix,
+	merged := chatCommon.PlanTask{
+		ID:       parentID + chatCommon.MergeTaskIDSuffix,
 		ParentID: parentID,
 		Kind:     chatCommon.PlanTaskMerge,
 		Action:   produces,
@@ -376,6 +313,10 @@ func buildMergeTasks(step hCommon.SkillSOPStep) (PlanTask, bool) {
 	return merged, true
 }
 
+var sectionAggregatorSections = map[string]bool{
+	"conclusion": true,
+}
+
 /** 把kind==llm的步骤按章节展开
 *
 * 每个章节任务:
@@ -383,9 +324,9 @@ func buildMergeTasks(step hCommon.SkillSOPStep) (PlanTask, bool) {
 *	- Produces=<step.produces>#<section>:章节产物独立存放
 *	- 串行模式下额外依赖上一章节的产物,保证"结论能引用前文"
 **/
-func expandSections(planTask PlanTask, sections []string, planArgs PlanArguments) []PlanTask {
-	expanded := make([]PlanTask, 0, len(sections))
-	previous := pCommon.BlankString
+func expandSections(planTask chatCommon.PlanTask, sections []string, planArgs chatCommon.PlanArguments) []chatCommon.PlanTask {
+	expanded := make([]chatCommon.PlanTask, 0, len(sections))
+	previous := make([]string, 0, len(sections))
 
 	for _, section := range sections {
 		name := strings.TrimSpace(section)
@@ -400,13 +341,17 @@ func expandSections(planTask PlanTask, sections []string, planArgs PlanArguments
 		child.Produces = planTask.Produces + "#" + name
 		child.Needs = append([]string(nil), planTask.Needs...)
 
-		if planArgs.SequentialSections && previous != pCommon.BlankString {
-			child.Needs = append(child.Needs, planTask.Produces+"#"+previous)
+		switch {
+		case planArgs.SequentialSections && len(previous) > 0:
+			child.Needs = append(child.Needs, planTask.Produces+"#"+previous[len(previous)-1])
+		case !planArgs.SequentialSections && sectionAggregatorSections[strings.ToLower(name)]:
+			for _, prev := range previous {
+				child.Needs = append(child.Needs, planTask.Produces+"#"+prev)
+			}
 		}
 
 		expanded = append(expanded, child)
-
-		previous = name
+		previous = append(previous, name)
 	}
 
 	return expanded
@@ -416,7 +361,7 @@ func expandSections(planTask PlanTask, sections []string, planArgs PlanArguments
 * 计算每个任务的深度:Depth=1+max(依赖产物的可调度者深度)
 * 用拓扑DFS而非"顺序扫描 + lastProducer":后者要求生产者一定要声明在消费者之前
 **/
-func assignDepth(tasks []PlanTask) error {
+func assignDepth(tasks []chatCommon.PlanTask) error {
 	producers := make(map[string]int, len(tasks))
 	for idx := range tasks {
 		if tasks[idx].Conditional {
@@ -499,6 +444,48 @@ func assignDepth(tasks []PlanTask) error {
 		tasks[idx].Depth = base
 	}
 
+	// 第三阶段:条件任务会在运行**重产**某个已有产物,此时依赖该产物的下游须整体以后一波,
+	// 否则:
+	// - 与条件任务同波并发, extract可能读到未OCR的旧产物
+	// - 条件补读完成后下游已是 succeeded,turnToolTask幂等短路->永不重算
+	reproduced := make(map[string]int, len(tasks))
+	for idx := range tasks {
+		if !tasks[idx].Conditional {
+			continue
+		}
+
+		name := strings.TrimSpace(tasks[idx].Produces)
+		if name == pCommon.BlankString {
+			continue
+		}
+		if depth, ok := reproduced[name]; !ok || tasks[idx].Depth > depth {
+			reproduced[name] = tasks[idx].Depth
+		}
+	}
+
+	if len(reproduced) > 0 {
+		for changed := true; changed; {
+			changed = false
+			for idx := range tasks {
+				if tasks[idx].Conditional {
+					continue
+				}
+
+				bump := -1
+				for _, need := range tasks[idx].Needs {
+					if depth, ok := reproduced[strings.TrimSpace(need)]; ok && depth+1 > bump {
+						bump = depth + 1
+					}
+				}
+
+				if bump > tasks[idx].Depth {
+					tasks[idx].Depth = bump
+					changed = true
+				}
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -513,7 +500,7 @@ func parseGateFailedOf(when string) string {
 
 // 校验剩余的${artifact.field}引用都能被本计划产出
 // 拼接产物名时最常见的故障,必须在构建期拦截
-func validateTemplate(planTasks []PlanTask) error {
+func validateTemplate(planTasks []chatCommon.PlanTask) error {
 	produced := make(map[string]struct{}, len(planTasks))
 	for _, planTask := range planTasks {
 		if name := planTask.Produces; name != pCommon.BlankString {
@@ -545,7 +532,16 @@ func validateTemplate(planTasks []PlanTask) error {
 	return nil
 }
 
-func estimatePlanPayload(planTasks []PlanTask, waves int, planArgs PlanArguments) cost.PlanPayload {
+// token 估算口径（仅用于审批界面/预算播报，不参与真实计费）
+//
+//	planTaskEstimateLLMTokens  —— 单段 compose 的输入侧估算（≈ 6K 中文字符）
+//	planTaskEstimateToolTokens —— 单次工具回执的估算上限（与工具层回执上限一致）
+const (
+	planTaskEstimateLLMTokens  = 2000
+	planTaskEstimateToolTokens = 8 * 1024
+)
+
+func estimatePlanPayload(planTasks []chatCommon.PlanTask, waves int, planArgs chatCommon.PlanArguments) cost.PlanPayload {
 	workPayload := cost.PlanPayload{
 		TaskCount: len(planTasks),
 		WaveCount: waves,
@@ -557,11 +553,19 @@ func estimatePlanPayload(planTasks []PlanTask, waves int, planArgs PlanArguments
 	tokens := int64(0)
 
 	for _, planTask := range planTasks {
+		ocrFactor := 1.0
+		if ocrEnabled(planTask) {
+			ocrFactor = planOCRFactor
+		}
+
 		switch planTask.Kind {
 		case chatCommon.PlanTaskLLM:
-			tokens += int64(planArgs.ChapterTokens)
+			tokens += int64(planTaskEstimateLLMTokens)
+			if planTask.Section != pCommon.BlankString {
+				tokens += int64(len(planTask.Section))
+			}
 		case chatCommon.PlanTaskTool:
-			tokens += int64(planArgs.ToolReplyTokens)
+			tokens += int64(planTaskEstimateToolTokens * ocrFactor)
 		case chatCommon.PlanTaskMerge, chatCommon.PlanTaskCheck:
 			//
 		}

@@ -19,8 +19,8 @@ import (
 	"my.favorite/platformutility/concurrency"
 )
 
-// TurnRunnerParams 执行单元所需的参数依赖,全部有调用方注入
-type TurnRunnerParams struct {
+// SimpleChatBotRunnerParams 执行单元所需的参数依赖,全部有调用方注入
+type SimpleChatBotRunnerParams struct {
 	Assembler  chatCommon.IContextAssembler
 	Journal    chatCommon.IMemoryJournal
 	Maintainer chatCommon.IMemoryMaintainer
@@ -34,7 +34,7 @@ type TurnRunnerParams struct {
 	Rules toolexecutor.ToolConfigRules
 }
 
-type TurnRunner struct {
+type SimpleChatBotRunner struct {
 	assembler       chatCommon.IContextAssembler
 	journal         chatCommon.IMemoryJournal
 	maintainer      chatCommon.IMemoryMaintainer
@@ -48,8 +48,8 @@ type TurnRunner struct {
 	rules toolexecutor.ToolConfigRules
 }
 
-func NewTurnRunner(turnParams TurnRunnerParams) *TurnRunner {
-	return &TurnRunner{
+func NewSimpleChatBotRunner(turnParams SimpleChatBotRunnerParams) *SimpleChatBotRunner {
+	return &SimpleChatBotRunner{
 		assembler:       turnParams.Assembler,
 		journal:         turnParams.Journal,
 		maintainer:      turnParams.Maintainer,
@@ -64,7 +64,7 @@ func NewTurnRunner(turnParams TurnRunnerParams) *TurnRunner {
 	}
 }
 
-func (t *TurnRunner) Run(ctx context.Context, req chatCommon.TurnRequest) (chatCommon.TurnOutcome, error) {
+func (t *SimpleChatBotRunner) Run(ctx context.Context, req chatCommon.TurnRequest) (chatCommon.TurnOutcome, error) {
 	turn := req.Turn
 	if turn == nil {
 		return chatCommon.TurnOutcome{}, selfException.ChatParameterKind.Newf("turn runner:nil turn state")
@@ -104,7 +104,7 @@ func (t *TurnRunner) Run(ctx context.Context, req chatCommon.TurnRequest) (chatC
 	}
 
 	// 4. 应用级运行超时
-	timeout := time.Duration(pCommon.GetEnvIntDefault(hCommon.ChatRunTimeout, hCommon.AgentRunTimeout)) * time.Second
+	timeout := time.Duration(pCommon.GetEnvIntDefault(hCommon.EnvSimpleChatRunTimeout, hCommon.SimpleChatRunTimeout)) * time.Second
 	runCtx, runCancel := context.WithTimeout(streamCtx, timeout)
 	defer runCancel()
 
@@ -183,7 +183,7 @@ func (t *TurnRunner) Run(ctx context.Context, req chatCommon.TurnRequest) (chatC
 	return out, nil
 }
 
-func (t *TurnRunner) invoke(ctx context.Context, turn *chatCommon.TurnState, sink cCommon.ISink) (llmproto.LlmReply, error) {
+func (t *SimpleChatBotRunner) invoke(ctx context.Context, turn *chatCommon.TurnState, sink cCommon.ISink) (llmproto.LlmReply, error) {
 	if len(turn.VisibleTools) == 0 {
 		// 无工具调用
 		req := turn.Request(nil, pCommon.BlankString)

@@ -59,21 +59,20 @@ func (w *limitedBuffer) Write(p []byte) (int, error) {
 
 func (w *limitedBuffer) String() string { return w.buf.String() }
 
-// ScriptPolicy 脚本执行策略(安全护栏参数)。所有脚本工具复用同一套默认值,
-// 需要特殊护栏的调用方可自行定制(如更短超时/更高输出上限)。
+// ScriptPolicy 脚本执行策略(安全护栏参数)
 type ScriptPolicy struct {
-	ScriptBin        string        // 解释器,如 python3
-	Timeout          time.Duration // 单次执行超时
-	MaxOutputSize    int           // stdout/stderr 各自上限(字节)
-	MaxInputJSONSize int           // 传入参数 JSON 上限(字节)
+	ScriptBin         string        // 解释器,如 python3
+	Timeout           time.Duration // 单次执行超时
+	MaxOutputSize     int           // stdout/stderr 各自上限(字节)
+	MaxInputParamSize int           // 传入参数 大小 上限(字节)
 }
 
-// DefaultScriptPolicy 默认安全护栏:python3 / 120s(可用 CCLAW_SCRIPT_TIMEOUT_SEC 覆盖) / 256KB / 64KB。
+// DefaultScriptPolicy 默认安全护栏
 var DefaultScriptPolicy = ScriptPolicy{
-	ScriptBin:        scriptBin,
-	Timeout:          resolveScriptTimeout(),
-	MaxOutputSize:    scriptMaxOutput,
-	MaxInputJSONSize: scriptMaxInputJSON,
+	ScriptBin:         scriptBin,
+	Timeout:           resolveScriptTimeout(),
+	MaxOutputSize:     scriptMaxOutputSize,
+	MaxInputParamSize: scriptMaxInputParamSize,
 }
 
 func runScriptWithoutOnLine(ctx context.Context, scriptPath, argsJSON string, workspaceRoot string, sandbox SandBoxSpec) (string, error) {
@@ -83,7 +82,7 @@ func runScriptWithoutOnLine(ctx context.Context, scriptPath, argsJSON string, wo
 	if err != nil || info.IsDir() {
 		return "", fmt.Errorf("script tool: script not found: %s", scriptPath)
 	}
-	if len(argsJSON) > scriptPolicy.MaxInputJSONSize {
+	if len(argsJSON) > scriptPolicy.MaxInputParamSize {
 		return "", fmt.Errorf("script tool: args too large (%d bytes)", len(argsJSON))
 	}
 
@@ -136,7 +135,7 @@ func runScriptWithOnLine(ctx context.Context, scriptPath, argsJSON string, works
 	if err != nil || info.IsDir() {
 		return "", fmt.Errorf("script tool: script not found: %s", scriptPath)
 	}
-	if len(argsJSON) > policy.MaxInputJSONSize {
+	if len(argsJSON) > policy.MaxInputParamSize {
 		return "", fmt.Errorf("script tool: args too large (%d bytes)", len(argsJSON))
 	}
 

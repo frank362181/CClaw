@@ -5,6 +5,8 @@
 package plan_mode
 
 import (
+	"strings"
+
 	"my.favorite/cclawservice/harness/observatory/metrics"
 	chatCommon "my.favorite/cclawservice/runtime/common"
 	"my.favorite/cclawservice/runtime/cost"
@@ -13,9 +15,11 @@ import (
 
 const (
 	estMsPerToolCall = 1500
-	estMsPerLLmCall  = 9000
+	estMsPerLLmCall  = 60000
 	estMsPerCheck    = 4500
 	estMsPerMerge    = 500
+
+	planOCRFactor = 6.0 // 有ocr时可能需要很长时间
 )
 
 type PlanDAGNode struct {
@@ -36,20 +40,20 @@ type PlanDAGNode struct {
 }
 
 type PlanDAG struct {
-	SkillID        string        `json:"skillId"`
-	TaskCount      int           `json:"taskCount"`
-	WaveCount      int           `json:"waveCount"`
-	EstTokens      int64         `json:"estTokens"`
-	EstLatencyMs   int64         `json:"estLatencyMs"` // milli-second
-	CriticalPathMs int64         `json:"criticalPathMs"`
-	MaterialFiles  int           `json:"materialFiles"`
-	MaterialBytes  int64         `json:"materialBytes"`
-	Targets        []PlanTarget  `json:"targets,omitempty"`
-	Warnings       []string      `json:"warnings,omitempty"`
-	Tasks          []PlanDAGNode `json:"tasks"`
+	SkillID        string                  `json:"skillId"`
+	TaskCount      int                     `json:"taskCount"`
+	WaveCount      int                     `json:"waveCount"`
+	EstTokens      int64                   `json:"estTokens"`
+	EstLatencyMs   int64                   `json:"estLatencyMs"` // milli-second
+	CriticalPathMs int64                   `json:"criticalPathMs"`
+	MaterialFiles  int                     `json:"materialFiles"`
+	MaterialBytes  int64                   `json:"materialBytes"`
+	Targets        []chatCommon.PlanTarget `json:"targets,omitempty"`
+	Warnings       []string                `json:"warnings,omitempty"`
+	Tasks          []PlanDAGNode           `json:"tasks"`
 }
 
-func BuildDAG(plan Plan, scale cost.MaterialScaleSnapshot) PlanDAG {
+func BuildDAG(plan chatCommon.Plan, scale cost.MaterialScaleSnapshot) PlanDAG {
 	ingestMs := cost.EstimateMaterialLatency(scale, 0).Milliseconds()
 	if ingestMs <= 0 {
 		ingestMs = estMsPerToolCall
@@ -132,7 +136,7 @@ func BuildDAG(plan Plan, scale cost.MaterialScaleSnapshot) PlanDAG {
 	}
 }
 
-func estimateCriticalPathMilliSecond(tasks []PlanTask, ingestMs int64) int64 {
+func estimateCriticalPathMilliSecond(tasks []chatCommon.PlanTask, ingestMs int64) int64 {
 	levelMax := make(map[int]int64, 8)
 	for _, task := range tasks {
 		if task.Conditional {
@@ -142,6 +146,9 @@ func estimateCriticalPathMilliSecond(tasks []PlanTask, ingestMs int64) int64 {
 		ms := estimateTaskMilliSecond(task)
 		if task.ID == "ingest" && ingestMs > 0 {
 			ms = ingestMs
+			if ocrEnabled(task) {
+				ms = int64(float64(ms) * planOCRFactor)
+			}
 		}
 
 		if ms > levelMax[task.Depth] {
@@ -157,15 +164,36 @@ func estimateCriticalPathMilliSecond(tasks []PlanTask, ingestMs int64) int64 {
 	return total
 }
 
-func estimateTaskMilliSecond(task PlanTask) int64 {
+func estimateTaskMilliSecond(task chatCommon.PlanTask) int64 {
+	var ms int64
 	switch task.Kind {
 	case chatCommon.PlanTaskLLM:
-		return estMsPerLLmCall
+		ms = estMsPerLLmCall
 	case chatCommon.PlanTaskCheck:
-		return estMsPerCheck
+		ms = estMsPerCheck
 	case chatCommon.PlanTaskMerge:
-		return estMsPerMerge
+		ms = estMsPerMerge
 	default:
-		return estMsPerToolCall
+		ms = estMsPerToolCall
 	}
+
+	if ocrEnabled(task) {
+		ms = int64(float64(ms) * planOCRFactor)
+	}
+
+	return ms
+}
+
+func ocrEnabled(task chatCommon.PlanTask) bool {
+	value, ok := task.Args["ocr"]
+	if !ok {
+		return false
+	}
+
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "auto", "1", "yes", "on":
+		return true
+	}
+
+	return false
 }

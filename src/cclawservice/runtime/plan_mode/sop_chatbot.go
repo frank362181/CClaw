@@ -17,7 +17,10 @@ import (
 	"sync"
 	"time"
 
+	bizCommon "my.favorite/cclawservice/biz/common"
+	"my.favorite/cclawservice/biz/npa"
 	cCommon "my.favorite/cclawservice/common"
+	"my.favorite/cclawservice/common/llmproto"
 	chatCommon "my.favorite/cclawservice/runtime/common"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/common/hash"
@@ -25,18 +28,25 @@ import (
 	"my.favorite/platformutility/logging"
 )
 
+const (
+	llmTaskWait = 900 * time.Second // 单波次收敛上限时间值
+
+	// 单个LLM任务的墙钟预算:超时立即降级/失败,避免单段重试 * 慢 provider 而将整个波次拖过上限
+	llmTaskTimeBudget = 6 * time.Minute
+)
+
 // Extractors 按照工具名索引的抽取器
 type Extractors struct {
-	extractorByTool map[string]ArtifactExtractor
+	extractorByTool map[string]chatCommon.ArtifactExtractor
 }
 
 func NewExtractors() *Extractors {
 	return &Extractors{
-		extractorByTool: make(map[string]ArtifactExtractor, 8),
+		extractorByTool: make(map[string]chatCommon.ArtifactExtractor, 8),
 	}
 }
 
-func (e *Extractors) RegisterExtractor(toolName string, extractor ArtifactExtractor) {
+func (e *Extractors) RegisterExtractor(toolName string, extractor chatCommon.ArtifactExtractor) {
 	toolName = strings.ToLower(toolName)
 	if len(toolName) == 0 {
 		return
@@ -45,39 +55,45 @@ func (e *Extractors) RegisterExtractor(toolName string, extractor ArtifactExtrac
 	e.extractorByTool[toolName] = extractor
 }
 
-func (e *Extractors) Extract(planTask PlanTask, rawData string) (Artifact, error) {
+func (e *Extractors) Extract(planTask chatCommon.PlanTask, rawData string) (bizCommon.Artifact, error) {
 	extractor, ok := e.extractorByTool[strings.ToLower(planTask.Action)]
 	if !ok {
-		return Artifact{}, fmt.Errorf("executor:tool %s not found in extractors", planTask.Action)
+		return bizCommon.Artifact{}, fmt.Errorf("executor:tool %s not found in extractors", planTask.Action)
 	}
 
 	return extractor(planTask, rawData)
 }
 
-type PlanChatBotParams struct {
+type SopChatBotParams struct {
 	ConGate concurrency.IConcurrencyController
 	Sink    cCommon.ISink
 
 	Extractors *Extractors
 	Barriers   *BarrierRepository
-	PlanStorge IPlanStorage
+	PlanStorge chatCommon.IPlanStorage
+
+	LLM     chatCommon.ISopLLMInvoker
+	Checker chatCommon.ISOPChecker
 }
 
-type PlanChatBotRunner struct {
+type SopChatBotRunner struct {
 	conGate concurrency.IConcurrencyController
 	sink    cCommon.ISink
 
 	extractors  *Extractors
 	barriers    *BarrierRepository
-	planStorage IPlanStorage
+	planStorage chatCommon.IPlanStorage
+
+	llm     chatCommon.ISopLLMInvoker
+	checker chatCommon.ISOPChecker
 
 	maxRoutines int           // 单波并发上限
 	tasksWait   time.Duration // 单波收敛上限
 }
 
-// NewPlanChatBotRunner PlanChatBotRunner 每次都新建,避免并发情况下后一次的调用将前一次的给覆盖掉
-func NewPlanChatBotRunner(chatBotParams PlanChatBotParams) *PlanChatBotRunner {
-	planExecutor := &PlanChatBotRunner{
+// NewSopChatBotRunner SopChatBotRunner 每次都新建,避免并发情况下后一次的调用将前一次的给覆盖掉
+func NewSopChatBotRunner(chatBotParams SopChatBotParams) *SopChatBotRunner {
+	planExecutor := &SopChatBotRunner{
 		conGate: chatBotParams.ConGate,
 		sink:    chatBotParams.Sink,
 
@@ -85,8 +101,11 @@ func NewPlanChatBotRunner(chatBotParams PlanChatBotParams) *PlanChatBotRunner {
 		barriers:    chatBotParams.Barriers,
 		planStorage: chatBotParams.PlanStorge,
 
+		llm:     chatBotParams.LLM,
+		checker: chatBotParams.Checker,
+
 		maxRoutines: 8,
-		tasksWait:   time.Duration(180) * time.Second,
+		tasksWait:   time.Duration(600) * time.Second,
 	}
 
 	if planExecutor.extractors == nil {
@@ -96,31 +115,36 @@ func NewPlanChatBotRunner(chatBotParams PlanChatBotParams) *PlanChatBotRunner {
 		planExecutor.barriers = NewBarrierRepository()
 	}
 	if planExecutor.planStorage == nil {
-		planExecutor.planStorage = NewNoPlanStorage() //Plan存储的兜底
+		planExecutor.planStorage = chatCommon.NewNoPlanStorage() //Plan存储的兜底
 	}
 
 	return planExecutor
 }
 
 // Run 按波次执行计划
-func (e *PlanChatBotRunner) Run(ctx context.Context, req PlanRequest) (PlanResult, error) {
+func (e *SopChatBotRunner) Run(ctx context.Context, req chatCommon.PlanRequest) (chatCommon.PlanResult, error) {
 	state := req.ResumedState
 	if state == nil {
-		state = NewPlanState(req.TurnID, req.SessionID, req.PlanMem.SkillID, req.Spec)
+		state = chatCommon.NewPlanState(req.TurnID, req.SessionID, req.PlanMem.SkillID, req.Spec)
 	} else {
 		state.TurnID, state.SessionID, state.Spec = req.TurnID, req.SessionID, req.Spec
 	}
 
-	artifactRepo := NewArtifactMgr()
+	artifactRepo := chatCommon.NewArtifactMgr()
 	resumeArtifact(artifactRepo, state)
+
+	// 新一轮开始时:确保同一轮 turnID 的历史临时文件,防止读到上一轮旧的 draft
+	if len(state.Artifacts) == 0 {
+		cleanupTextArtifacts(req.TurnID)
+	}
 
 	if err := e.planStorage.SavePlan(ctx, req.PlanMem.NegID, req.TurnID, req.SessionID, req.PlanMem, req.Spec); err != nil {
 		// plan保存失败就返回,即缺失审计
-		return PlanResult{}, fmt.Errorf("executor:failed to save:%w", err)
+		return chatCommon.PlanResult{}, fmt.Errorf("executor:failed to save:%w", err)
 	}
 
 	// 必须在SavePlan之后
-	_ = e.planStorage.MarkPlanStatus(ctx, req.PlanMem.NegID, StatusRunning)
+	_ = e.planStorage.MarkPlanStatus(ctx, req.PlanMem.NegID, chatCommon.StatusRunning)
 
 	stateMu := &sync.Mutex{}
 	aborted := false
@@ -144,7 +168,7 @@ func (e *PlanChatBotRunner) Run(ctx context.Context, req PlanRequest) (PlanResul
 		}
 
 		scope := concurrency.GetTaskManager().NewScope(fmt.Sprintf("%s:wave-%d", req.TurnID, wave), e.maxRoutines)
-		dispatched := make([]PlanTask, 0, len(waveTasks))
+		dispatched := make([]chatCommon.PlanTask, 0, len(waveTasks))
 		for _, task := range waveTasks {
 			current := task
 
@@ -155,18 +179,18 @@ func (e *PlanChatBotRunner) Run(ctx context.Context, req PlanRequest) (PlanResul
 
 			// 上游产物缺失 -> 本步 blocked,且不在派发(否则依赖约束形同虚设)
 			if missing := missingNeeds(current, artifactRepo); len(missing) > 0 {
-				e.mark(stateMu, state, current, PlanTaskState{
+				e.mark(stateMu, state, current, chatCommon.PlanTaskState{
 					TaskID: current.ID,
-					Status: StatusBlocked,
+					Status: chatCommon.StatusBlocked,
 					Err:    fmt.Sprintf("wait for the outcome from previous:%s", strings.Join(missing, ",")),
 				}, req, artifactRepo)
 
-				e.addGaps(stateMu, state, []Gap{{
-					Code:     CodeTaskGateFailed,
+				e.addGaps(stateMu, state, []chatCommon.Gap{{
+					Code:     chatCommon.CodeTaskGateFailed,
 					TaskID:   current.ID,
 					Section:  current.Section,
 					Detail:   "upstream artifacts missing:" + strings.Join(missing, ","),
-					Severity: SeverityFail,
+					Severity: chatCommon.SeverityFail,
 				}}, req)
 				continue
 			}
@@ -178,9 +202,9 @@ func (e *PlanChatBotRunner) Run(ctx context.Context, req PlanRequest) (PlanResul
 					return runCtx.Err()
 				},
 			}); err != nil {
-				e.mark(stateMu, state, current, PlanTaskState{
+				e.mark(stateMu, state, current, chatCommon.PlanTaskState{
 					TaskID: current.ID,
-					Status: StatusFailed,
+					Status: chatCommon.StatusFailed,
 					Err:    "dispatch:" + err.Error(),
 				}, req, artifactRepo)
 				continue
@@ -217,7 +241,10 @@ func (e *PlanChatBotRunner) Run(ctx context.Context, req PlanRequest) (PlanResul
 	// 终态写入,必须在finishUnreached之后
 	_ = e.planStorage.MarkPlanStatus(ctx, req.PlanMem.NegID, getPlanStatus(aborted, state.AbortReason, state))
 
-	return PlanResult{
+	// 计划终态后清理
+	cleanupTextArtifacts(req.TurnID)
+
+	return chatCommon.PlanResult{
 		State: state,
 		Gaps:  state.Gaps,
 		Waves: req.PlanMem.Waves,
@@ -226,64 +253,61 @@ func (e *PlanChatBotRunner) Run(ctx context.Context, req PlanRequest) (PlanResul
 
 // =========================== inner functions & methods ==========================
 
-func (e *PlanChatBotRunner) runTask(ctx context.Context, req PlanRequest, planTask PlanTask,
-	planState *PlanState, stateMu *sync.Mutex, artifactRepo *ArtifactMgr) {
+func (e *SopChatBotRunner) runTask(ctx context.Context, req chatCommon.PlanRequest, planTask chatCommon.PlanTask,
+	planState *chatCommon.PlanState, stateMu *sync.Mutex, artifactRepo *chatCommon.ArtifactMgr) {
 
 	switch planTask.Kind {
 	case chatCommon.PlanTaskTool:
 		e.runToolTask(ctx, req, planTask, planState, stateMu, artifactRepo)
+	case chatCommon.PlanTaskLLM:
+		e.runLLMTask(ctx, req, planTask, planState, stateMu, artifactRepo)
 	case chatCommon.PlanTaskMerge:
 		e.runMergeTask(planTask, planState, stateMu, artifactRepo, req)
-	case chatCommon.PlanTaskCheck, chatCommon.PlanTaskLLM:
-		e.mark(stateMu, planState, planTask, PlanTaskState{
-			TaskID: planTask.ID,
-			Status: StatusSkipped,
-			Err:    fmt.Sprintf("unsupported task kind:%s", planTask.Kind.String()),
-		}, req, artifactRepo)
-
-		kind := planTask.Kind.String()
-		e.addGaps(stateMu, planState, []Gap{{
-			Code:     CodeTaskGateUnImplemented,
-			TaskID:   planTask.ID,
-			Section:  planTask.Section,
-			Detail:   fmt.Sprintf("unimplemented task kind:%s", kind),
-			Severity: SeverityFail,
-		}}, req)
+	case chatCommon.PlanTaskCheck:
+		e.runCheckTask(ctx, req, planTask, planState, stateMu, artifactRepo)
 	default:
-		e.mark(stateMu, planState, planTask, PlanTaskState{
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 			TaskID: planTask.ID,
-			Status: StatusFailed,
-			Err:    "unknown task kind",
+			Status: chatCommon.StatusFailed,
+			Err:    "unknown task kind" + planTask.Kind.String(),
 		}, req, artifactRepo)
 	}
 }
 
-func (e *PlanChatBotRunner) runToolTask(ctx context.Context, req PlanRequest, planTask PlanTask, planState *PlanState, stateMu *sync.Mutex, artifactsRepo *ArtifactMgr) {
+func (e *SopChatBotRunner) runToolTask(ctx context.Context, req chatCommon.PlanRequest, planTask chatCommon.PlanTask, planState *chatCommon.PlanState, stateMu *sync.Mutex, artifactsRepo *chatCommon.ArtifactMgr) {
 	// 幂等:同轮已成功直接跳过
-	if st, ok := planState.TaskStates[planTask.ID]; ok && st.Status == StatusSucceeded {
+	if st, ok := planState.TaskStates[planTask.ID]; ok && st.Status == chatCommon.StatusSucceeded {
 		return
 	}
 
+	// 工具参数可能出现 ${x.path}:先把有正文但文件缺失的产物补落盘
+	materializeTextArtifacts(req.TurnID, artifactsRepo)
+
 	args, err := artifactsRepo.RenderArgs(planTask.Args)
+	if size := chatCommon.CalcToolArgsBytes(args); size > chatCommon.DefaultToolArgsMaxBytes {
+		//参数体积过大,写告警日志
+		logging.LogWarnF("plan tool args large: turn=%s task=%s tool=%s bytes=%d keys=%s",
+			req.TurnID, planTask.ID, planTask.Action, size, chatCommon.BuildToolArgsKeys(args))
+	}
 	if err != nil {
-		e.mark(stateMu, planState, planTask, PlanTaskState{
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 			TaskID: planTask.ID,
-			Status: StatusFailed,
+			Status: chatCommon.StatusFailed,
 			Err:    err.Error(),
 		}, req, artifactsRepo)
-		e.addGaps(stateMu, planState, []Gap{{
-			Code:     CodeTaskGateArgResolve,
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateArgResolve,
 			TaskID:   planTask.ID,
 			Section:  planTask.Section,
 			Detail:   err.Error(),
-			Severity: SeverityFail,
+			Severity: chatCommon.SeverityFail,
 		}}, req)
 		return
 	}
 	if req.Tool == nil {
-		e.mark(stateMu, planState, planTask, PlanTaskState{
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 			TaskID: planTask.ID,
-			Status: StatusBlocked,
+			Status: chatCommon.StatusBlocked,
 			Err:    fmt.Sprintf("no tool found in task:%s", planTask.ID),
 		}, req, artifactsRepo)
 		return
@@ -291,27 +315,32 @@ func (e *PlanChatBotRunner) runToolTask(ctx context.Context, req PlanRequest, pl
 
 	raw, err := req.Tool.Invoke(ctx, req.PlanMem.NegID, req.SessionID, planTask.Action, args)
 	if err != nil {
+		gapDetail := err.Error()
+		if strings.Contains(strings.ToLower(gapDetail), "args too large") {
+			gapDetail += "（提示：该工具参数过大，应改用文件路径传参，例如 content_file: ${draft.path}）"
+		}
+
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			// ctx已取消时工具根本没启动,如果直接跳过记录到表中会造成统计失真
-			e.mark(stateMu, planState, planTask, PlanTaskState{
+			e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 				TaskID: planTask.ID,
-				Status: StatusCanceled,
+				Status: chatCommon.StatusCanceled,
 				Err:    "canceled: " + ctxErr.Error(),
 			}, req, artifactsRepo)
 			return
 		}
-		e.mark(stateMu, planState, planTask, PlanTaskState{
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 			TaskID: planTask.ID,
-			Status: StatusFailed,
+			Status: chatCommon.StatusFailed,
 			Err:    err.Error(),
 		}, req, artifactsRepo)
 
-		e.addGaps(stateMu, planState, []Gap{{
-			Code:     CodeTaskGateToolFailed,
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateToolFailed,
 			TaskID:   planTask.ID,
 			Section:  planTask.Section,
 			Detail:   err.Error(),
-			Severity: SeverityFail,
+			Severity: chatCommon.SeverityFail,
 		}}, req)
 
 		return
@@ -319,17 +348,17 @@ func (e *PlanChatBotRunner) runToolTask(ctx context.Context, req PlanRequest, pl
 
 	artifact, err := e.extractors.Extract(planTask, raw)
 	if err != nil {
-		e.mark(stateMu, planState, planTask, PlanTaskState{
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 			TaskID: planTask.ID,
-			Status: StatusFailed,
+			Status: chatCommon.StatusFailed,
 			Err:    err.Error(),
 		}, req, artifactsRepo)
-		e.addGaps(stateMu, planState, []Gap{{
-			Code:     CodeTaskGateExtractFailed,
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateExtractFailed,
 			TaskID:   planTask.ID,
 			Section:  planTask.Section,
 			Detail:   err.Error(),
-			Severity: SeverityFail,
+			Severity: chatCommon.SeverityFail,
 		}}, req)
 
 		return
@@ -339,17 +368,17 @@ func (e *PlanChatBotRunner) runToolTask(ctx context.Context, req PlanRequest, pl
 	// 两者不一致时,下游 missingNeeds 只会得到 "blocked",找不出原因,所以在源头上直接失败并给出问题可读原因
 	if declared := strings.TrimSpace(planTask.Produces); declared != pCommon.BlankString && artifact.Name != declared {
 		err := fmt.Errorf("artifact name mismatch:plan declares %q, extractor produced %q", declared, artifact.Name)
-		e.mark(stateMu, planState, planTask, PlanTaskState{
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 			TaskID: planTask.ID,
-			Status: StatusFailed,
+			Status: chatCommon.StatusFailed,
 			Err:    err.Error(),
 		}, req, artifactsRepo)
-		e.addGaps(stateMu, planState, []Gap{{
-			Code:     CodeTaskGateExtractFailed,
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateExtractFailed,
 			TaskID:   planTask.ID,
 			Section:  planTask.Section,
 			Detail:   err.Error(),
-			Severity: SeverityFail,
+			Severity: chatCommon.SeverityFail,
 		}}, req)
 		return
 	}
@@ -364,10 +393,10 @@ func (e *PlanChatBotRunner) runToolTask(ctx context.Context, req PlanRequest, pl
 		Spec:   req.Spec,
 	})
 
-	status := StatusSucceeded
+	status := chatCommon.StatusSucceeded
 	for _, gap := range gaps {
-		if gap.Severity == SeverityFail {
-			status = StatusFailed
+		if gap.Severity == chatCommon.SeverityFail {
+			status = chatCommon.StatusFailed
 			break
 		}
 	}
@@ -376,11 +405,11 @@ func (e *PlanChatBotRunner) runToolTask(ctx context.Context, req PlanRequest, pl
 	planState.Artifacts[artifact.Name] = artifact
 	stateMu.Unlock()
 
-	e.mark(stateMu, planState, planTask, PlanTaskState{
+	e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 		TaskID:   planTask.ID,
 		Status:   status,
 		Artifact: artifact.Name,
-		GatePass: status == StatusSucceeded,
+		GatePass: status == chatCommon.StatusSucceeded,
 	}, req, artifactsRepo)
 	if len(gaps) > 0 {
 		e.addGaps(stateMu, planState, gaps, req)
@@ -389,14 +418,323 @@ func (e *PlanChatBotRunner) runToolTask(ctx context.Context, req PlanRequest, pl
 	_ = e.planStorage.SaveArtifact(ctx, req.TurnID, artifact)
 }
 
-func (e *PlanChatBotRunner) runMergeTask(planTask PlanTask, planState *PlanState, stateMu *sync.Mutex, artifactRepo *ArtifactMgr, req PlanRequest) {
+// 执行 llm 任务(compose的一段/evaluate)
+// - 产出文本产物(ArtifactKindText),供下游needs使用
+// - 模型调用失败/空产出 -> StatusFailed + Gap(llm_failed)
+// - 不在这里做"修稿循环":OnFail / MaxRounds 交给 evaluate的结论驱动
+func (e *SopChatBotRunner) runLLMTask(ctx context.Context, req chatCommon.PlanRequest, planTask chatCommon.PlanTask, planState *chatCommon.PlanState,
+	stateMu *sync.Mutex, artifactRepo *chatCommon.ArtifactMgr) {
+
+	stateMu.Lock()
+	st, ok := planState.TaskStates[planTask.ID]
+	stateMu.Unlock()
+	if ok && st.Status == chatCommon.StatusSucceeded {
+		return
+	}
+
+	invoker := req.LLM
+	if invoker == nil {
+		invoker = e.llm
+	}
+
+	e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
+		TaskID: planTask.ID,
+		Status: chatCommon.StatusRunning,
+	}, req, artifactRepo)
+
+	// 非流式 llm 调用可能持续数分钟,期间必须发心跳,否则SSE看门狗会abort整轮
+	stopHeartbeat := e.startLLMHeartbeat(ctx, req, planTask)
+
+	taskCtx, cancelTask := context.WithTimeout(ctx, llmTaskTimeBudget)
+	defer cancelTask()
+
+	tries := planTask.MaxTries
+	if tries <= 0 {
+		tries = 1
+	}
+	var (
+		result  chatCommon.LLMTaskResponse
+		lastErr error
+	)
+	for attempt := 0; attempt < tries; attempt++ {
+		result, lastErr = invoker.InvokeLLMTask(taskCtx, chatCommon.BuildLLMTaskRequest(req, planTask, artifactRepo))
+		if lastErr == nil {
+			break
+		}
+
+		if taskCtx.Err() != nil {
+			lastErr = fmt.Errorf("llm task %s: 超过单任务预算 %s (%w)", planTask.ID, llmTaskTimeBudget, taskCtx.Err())
+			break // 已无重试机会
+		}
+
+		if attempt == tries-1 {
+			break // 已无重试机会
+		}
+
+		backoff := time.Duration(attempt+1) * 2 * time.Second
+		logging.LogWarnF("plan llm task: turn=%s task=%s attempt %d/%d failed: %s, retry in %s",
+			req.TurnID, planTask.ID, attempt+1, tries, lastErr.Error(), backoff)
+		select {
+		case <-ctx.Done():
+			lastErr = ctx.Err() // 外层取消
+		case <-taskCtx.Done():
+			lastErr = fmt.Errorf("llm task %s:超过单任务预算 %s (%w)", planTask.ID, llmTaskTimeBudget, taskCtx.Err())
+		case <-time.After(backoff):
+		}
+		if lastErr != nil && (ctx.Err() != nil || taskCtx.Err() != nil) {
+			break
+		}
+	}
+
+	stopHeartbeat() // 不能忘记该语句
+
+	if lastErr != nil {
+		// 降级处理
+		if planTask.OnFail != chatCommon.PlanStatusFailed {
+			e.degradeLLMTask(ctx, req, planTask, planState, stateMu, artifactRepo, lastErr)
+			return
+		}
+		status := chatCommon.StatusFailed
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			status = chatCommon.StatusCanceled
+		}
+
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
+			TaskID: planTask.ID,
+			Status: status,
+			Err:    "llm:" + lastErr.Error(),
+		}, req, artifactRepo)
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateLLMFailed,
+			TaskID:   planTask.ID,
+			Section:  planTask.Section,
+			Detail:   lastErr.Error(),
+			Severity: chatCommon.SeverityFail,
+		}}, req)
+		return
+	}
+
+	// 没有出错
+	text := strings.TrimSpace(result.Text)
+	text = npa.StripLeadingString(text, planTask.Section, 2)
+	// 1. 产出内容为空
+	if text == pCommon.BlankString {
+		e.degradeLLMTask(ctx, req, planTask, planState, stateMu, artifactRepo,
+			fmt.Errorf("empty content after normalize (finish_reason=%s)", result.FinishReason))
+		return
+	}
+
+	// 2. 有实际内容
+	body := text
+	if heading := npa.GetHeadingTitle(planTask.Section); heading != pCommon.BlankString {
+		body = heading + "\n\n" + text
+	}
+
+	if strings.EqualFold(result.FinishReason, llmproto.FinishReasonLength) {
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateLLMTruncated,
+			TaskID:   planTask.ID,
+			Section:  planTask.Section,
+			Detail:   "输出达到 max_tokens 上限，已保留已生成部分；建议拆段或调大预算",
+			Severity: chatCommon.SeverityWarning,
+		}}, req)
+	}
+
+	// 产生了输出内容
+	digest, _ := hash.SHA256(body)
+	artifact := bizCommon.Artifact{
+		Name:         planTask.Produces,
+		ArtifactKind: bizCommon.ArtifactKindText,
+		Context:      body,
+		Digest:       digest,
+		Fields: map[string]string{
+			"role":    planTask.Action,
+			"section": planTask.Section,
+			"length":  fmt.Sprintf("%d", len([]rune(text))),
+			"finish":  result.FinishReason,
+		},
+	}
+	artifactRepo.Put(artifact)
+
+	if name := strings.TrimSpace(planTask.Produces); name != pCommon.BlankString {
+		stateMu.Lock()
+		planState.Artifacts[artifact.Name] = artifact
+		stateMu.Unlock()
+	}
+
+	e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
+		TaskID:   planTask.ID,
+		Status:   chatCommon.StatusSucceeded,
+		Artifact: artifact.Name,
+		GatePass: true,
+	}, req, artifactRepo)
+
+	_ = e.planStorage.SaveArtifact(ctx, req.TurnID, artifact)
+}
+
+// degradeLLMTask 段级降级：写入占位产物 + 警告 Gap + 任务记 succeeded，
+// 保证下游 needs 拿得到产物，不因单段失败而整链连坐。
+func (e *SopChatBotRunner) degradeLLMTask(ctx context.Context, req chatCommon.PlanRequest, planTask chatCommon.PlanTask,
+	planState *chatCommon.PlanState, stateMu *sync.Mutex, artifactRepo *chatCommon.ArtifactMgr, cause error) {
+
+	reason := "unknown"
+	if cause != nil {
+		reason = pCommon.TruncateRunes(cause.Error(), 200, cCommon.TruncatedMarker)
+	}
+
+	degradedBody := fmt.Sprintf("> ⚠️ 本节生成失败：%s\n>\n> 请人工补写后重新生成。\n", reason)
+	if heading := npa.GetHeadingTitle(planTask.Section); heading != pCommon.BlankString {
+		degradedBody = heading + "\n\n" + degradedBody
+	}
+
+	degraded := bizCommon.Artifact{
+		Name:         planTask.Produces,
+		ArtifactKind: bizCommon.ArtifactKindText,
+		Context:      degradedBody,
+		Fields:       map[string]string{"degraded": "true", "section": planTask.Section},
+	}
+
+	// 占位产物也落盘,确保 ${x.path} 对任何文本产物都可用
+	if path, err := writeTextArtifact(req.TurnID, degraded.Name, degraded.Context); err == nil {
+		degraded.AbsolutePath = path
+		degraded.Fields["path"] = path
+	} else {
+		logging.LogWarnF("plan degrade: write placeholder file failed: turn=%s name=%s error=%s",
+			req.TurnID, degraded.Name, err.Error())
+	}
+	artifactRepo.Put(degraded)
+
+	stateMu.Lock()
+	planState.Artifacts[degraded.Name] = degraded
+	stateMu.Unlock()
+
+	e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
+		TaskID:   planTask.ID,
+		Status:   chatCommon.StatusSucceeded,
+		Artifact: degraded.Name,
+		GatePass: true,
+		Err:      "degraded:" + reason,
+	}, req, artifactRepo)
+
+	e.addGaps(stateMu, planState, []chatCommon.Gap{{
+		Code:     chatCommon.CodeTaskGateLLMFailed,
+		TaskID:   planTask.ID,
+		Section:  planTask.Section,
+		Detail:   "已降级为占位内容：" + reason,
+		Severity: chatCommon.SeverityWarning,
+	}}, req)
+
+	_ = e.planStorage.SaveArtifact(ctx, req.TurnID, degraded)
+}
+
+func (e *SopChatBotRunner) runCheckTask(ctx context.Context, req chatCommon.PlanRequest, planTask chatCommon.PlanTask, planState *chatCommon.PlanState,
+	stateMu *sync.Mutex, artifactRepo *chatCommon.ArtifactMgr) {
+	stateMu.Lock()
+	st, ok := planState.TaskStates[planTask.ID]
+	stateMu.Unlock()
+	if ok && st.Status == chatCommon.StatusSucceeded {
+		return
+	}
+
+	checker := req.Checker
+	if checker == nil {
+		checker = e.checker
+	}
+	e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
+		TaskID: planTask.ID,
+		Status: chatCommon.StatusRunning,
+	}, req, artifactRepo)
+
+	materials := make(map[string]bizCommon.Artifact, len(planTask.Needs))
+	for _, name := range planTask.Needs {
+		if a, hit := artifactRepo.Get(name); hit {
+			materials[name] = a
+		}
+	}
+
+	checkResponses := checker.RunCheck(ctx, chatCommon.CheckTaskRequest{
+		TurnID:    req.TurnID,
+		SessionID: req.SessionID,
+		NegID:     req.PlanMem.NegID,
+		TaskID:    planTask.ID,
+		Checks:    append([]string(nil), planTask.Checks...),
+		Materials: materials,
+		Spec:      chatCommon.SpecFields(req.Spec),
+	})
+	gaps := make([]chatCommon.Gap, 0, len(checkResponses))
+	status := chatCommon.StatusSucceeded
+	fatalFail := strings.EqualFold(strings.TrimSpace(planTask.OnFail), chatCommon.PlanStatusFailed)
+	for _, resp := range checkResponses {
+		if resp.Passed {
+			logging.LogInfoF("plan check passed: turn=%s task=%s code=%s detail=%s",
+				req.TurnID, planTask.ID, resp.Code, resp.Detail)
+			continue // 通过项,不产Gap
+		}
+
+		severity := chatCommon.SeverityWarning
+		detail := resp.Detail
+		if resp.Fail {
+			if fatalFail {
+				// 只有显式声明on_fail:failed 的检查步骤才能将整轮认为失败
+				severity = chatCommon.SeverityFail
+				status = chatCommon.StatusFailed
+			} else {
+				severity = chatCommon.SeverityWarning
+				detail = "校验未通过（不阻断）：" + resp.Detail
+			}
+		}
+
+		gaps = append(gaps, chatCommon.Gap{
+			Code:     resp.Code,
+			TaskID:   planTask.ID,
+			Section:  planTask.Section,
+			Detail:   detail,
+			Severity: severity,
+		})
+	}
+
+	// 检查结论本身也是产物,便于evaluate / 审计引用
+	verdict := BuildCheckVerdict(planTask, checkResponses)
+	digest, _ := hash.SHA256(verdict)
+	artifact := bizCommon.Artifact{
+		Name:         planTask.Produces,
+		ArtifactKind: bizCommon.ArtifactKindText,
+		Context:      verdict,
+		Digest:       digest,
+		Fields: map[string]string{
+			"checks": fmt.Sprintf("%d", len(planTask.Checks)),
+			"failed": fmt.Sprintf("%d", CountFailCheckResponse(checkResponses)),
+			"passed": fmt.Sprintf("%t", status == chatCommon.StatusSucceeded),
+		},
+	}
+	artifactRepo.Put(artifact)
+
+	stateMu.Lock()
+	planState.Artifacts[artifact.Name] = artifact
+	stateMu.Unlock()
+
+	e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
+		TaskID:   planTask.ID,
+		Status:   status,
+		Artifact: artifact.Name,
+		GatePass: status == chatCommon.StatusSucceeded,
+		Err:      CheckFirstFailDetail(checkResponses),
+	}, req, artifactRepo)
+	if len(gaps) > 0 {
+		e.addGaps(stateMu, planState, gaps, req)
+	}
+
+	_ = e.planStorage.SaveArtifact(ctx, req.TurnID, artifact)
+}
+
+func (e *SopChatBotRunner) runMergeTask(planTask chatCommon.PlanTask, planState *chatCommon.PlanState, stateMu *sync.Mutex, artifactRepo *chatCommon.ArtifactMgr, req chatCommon.PlanRequest) {
 	parts := make([]string, 0, len(planTask.Needs))
 	for _, need := range planTask.Needs {
 		text, err := artifactRepo.RenderArg("${" + need + ".text}")
 		if err != nil {
-			e.mark(stateMu, planState, planTask, PlanTaskState{
+			e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 				TaskID: planTask.ID,
-				Status: StatusBlocked,
+				Status: chatCommon.StatusBlocked,
 				Err:    err.Error(),
 			}, req, artifactRepo)
 			return
@@ -406,14 +744,36 @@ func (e *PlanChatBotRunner) runMergeTask(planTask PlanTask, planState *PlanState
 	}
 
 	content := strings.Join(parts, "\n\n")
-	artifact := Artifact{
+	fields := map[string]string{
+		"parts":  fmt.Sprintf("%d", len(parts)),
+		"length": fmt.Sprintf("%d", len([]rune(content))),
+	}
+	path, writeErr := writeTextArtifact(req.TurnID, planTask.Produces, content)
+	if writeErr != nil {
+		// 不能静默降级：否则 save 拿不到文件，失败点会漂移到"文件不存在"，
+		// 比这里的真实原因更难排查。
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
+			TaskID: planTask.ID,
+			Status: chatCommon.StatusFailed,
+			Err:    "merge: write artifact file failed: " + writeErr.Error(),
+		}, req, artifactRepo)
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateExtractFailed,
+			TaskID:   planTask.ID,
+			Section:  planTask.Section,
+			Detail:   "合并产物落盘失败（下游无法按路径读取）：" + writeErr.Error(),
+			Severity: chatCommon.SeverityFail,
+		}}, req)
+		return
+	}
+	fields["path"] = path
+
+	artifact := bizCommon.Artifact{
 		Name:         planTask.Produces,
-		ArtifactKind: ArtifactKindText,
+		ArtifactKind: bizCommon.ArtifactKindText,
 		Context:      content,
-		Fields: map[string]string{
-			"parts":  fmt.Sprintf("%d", len(parts)),
-			"length": fmt.Sprintf("%d", len([]rune(content))),
-		},
+		AbsolutePath: path,
+		Fields:       fields,
 	}
 	artifactRepo.Put(artifact)
 
@@ -421,9 +781,9 @@ func (e *PlanChatBotRunner) runMergeTask(planTask PlanTask, planState *PlanState
 	planState.Artifacts[artifact.Name] = artifact
 	stateMu.Unlock()
 
-	e.mark(stateMu, planState, planTask, PlanTaskState{
+	e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 		TaskID:   planTask.ID,
-		Status:   StatusSucceeded,
+		Status:   chatCommon.StatusSucceeded,
 		Artifact: artifact.Name,
 		GatePass: true,
 	}, req, artifactRepo)
@@ -432,11 +792,9 @@ func (e *PlanChatBotRunner) runMergeTask(planTask PlanTask, planState *PlanState
 	_ = e.planStorage.SaveArtifact(context.Background(), req.TurnID, artifact)
 }
 
-const llmTaskWait = 600 * time.Second
-
 // waveWait 波次收敛上限:波内只要有 llm 步就按 llmTaskWait 放宽,
 // 否则用默认 tasksWait。避免因为时间过短而被判定为中断
-func (e *PlanChatBotRunner) waveWait(tasks []PlanTask) time.Duration {
+func (e *SopChatBotRunner) waveWait(tasks []chatCommon.PlanTask) time.Duration {
 	wait := e.tasksWait
 	for _, task := range tasks {
 		if task.Kind == chatCommon.PlanTaskLLM && wait < llmTaskWait {
@@ -447,8 +805,8 @@ func (e *PlanChatBotRunner) waveWait(tasks []PlanTask) time.Duration {
 	return wait
 }
 
-func (e *PlanChatBotRunner) mark(stateMu *sync.Mutex, planState *PlanState, task PlanTask, taskState PlanTaskState, req PlanRequest,
-	artifacts *ArtifactMgr) {
+func (e *SopChatBotRunner) mark(stateMu *sync.Mutex, planState *chatCommon.PlanState, task chatCommon.PlanTask, taskState chatCommon.PlanTaskState, req chatCommon.PlanRequest,
+	artifacts *chatCommon.ArtifactMgr) {
 	stateMu.Lock()
 	taskState.Tries = planState.Round + 1
 	planState.TaskStates[task.ID] = taskState
@@ -462,7 +820,7 @@ func (e *PlanChatBotRunner) mark(stateMu *sync.Mutex, planState *PlanState, task
 // 给计划里有、本轮没跑的任务补状态
 // 任务没派发就一个都不写,即dispatched == 0的条件 == true
 // 否则统计信息会失真
-func (e *PlanChatBotRunner) finishUnreached(req PlanRequest, planState *PlanState, stateMu *sync.Mutex, artifacts *ArtifactMgr, aborted bool) {
+func (e *SopChatBotRunner) finishUnreached(req chatCommon.PlanRequest, planState *chatCommon.PlanState, stateMu *sync.Mutex, artifacts *chatCommon.ArtifactMgr, aborted bool) {
 	if planState.Dispatched == 0 {
 		return
 	}
@@ -476,20 +834,20 @@ func (e *PlanChatBotRunner) finishUnreached(req PlanRequest, planState *PlanStat
 			continue
 		}
 
-		status := StatusCanceled
+		status := chatCommon.StatusCanceled
 		reason := "canceled: user interrupted or wave aborted"
 		switch {
 		case task.Conditional:
 			// 条件任务未激活:是信息不是失败
-			status = StatusSkipped
+			status = chatCommon.StatusSkipped
 			reason = "conditional task not activated:" + task.When
 		case !aborted:
 			// 未中断却没跑:说明上游产物缺失导致整链阻塞
-			status = StatusBlocked
+			status = chatCommon.StatusBlocked
 			reason = "not scheduled: upstream artifacts unavailable"
 		}
 
-		e.mark(stateMu, planState, task, PlanTaskState{
+		e.mark(stateMu, planState, task, chatCommon.PlanTaskState{
 			TaskID: task.ID,
 			Status: status,
 			Err:    reason,
@@ -497,7 +855,7 @@ func (e *PlanChatBotRunner) finishUnreached(req PlanRequest, planState *PlanStat
 	}
 }
 
-func (e *PlanChatBotRunner) addGaps(stateMu *sync.Mutex, planState *PlanState, gaps []Gap, req PlanRequest) {
+func (e *SopChatBotRunner) addGaps(stateMu *sync.Mutex, planState *chatCommon.PlanState, gaps []chatCommon.Gap, req chatCommon.PlanRequest) {
 	if len(gaps) == 0 {
 		return
 	}
@@ -507,13 +865,24 @@ func (e *PlanChatBotRunner) addGaps(stateMu *sync.Mutex, planState *PlanState, g
 	round := planState.Round
 	stateMu.Unlock()
 
-	req.Sink.OnGate(PlanTask{ID: gaps[0].TaskID}, gaps)
+	// 阻断型缺口不逐条上报:它们都是同一个根因的级联(upstream artifacts missing)
+	notify := make([]chatCommon.Gap, 0, len(gaps))
+	for _, gap := range gaps {
+		if gap.Code == chatCommon.CodeTaskGateFailed {
+			continue
+		}
+
+		notify = append(notify, gap)
+	}
+	if len(notify) > 0 {
+		req.Sink.OnGate(chatCommon.PlanTask{ID: notify[0].TaskID}, notify)
+	}
 
 	_ = e.planStorage.SaveGaps(context.Background(), req.TurnID, round, gaps)
 }
 
-func (e *PlanChatBotRunner) markInterrupt(planTasks []PlanTask, planState *PlanState, stateMu *sync.Mutex,
-	req PlanRequest, artifacts *ArtifactMgr) bool {
+func (e *SopChatBotRunner) markInterrupt(planTasks []chatCommon.PlanTask, planState *chatCommon.PlanState, stateMu *sync.Mutex,
+	req chatCommon.PlanRequest, artifacts *chatCommon.ArtifactMgr) bool {
 	for _, task := range planTasks {
 		stateMu.Lock()
 		curState, ok := planState.TaskStates[task.ID]
@@ -523,9 +892,9 @@ func (e *PlanChatBotRunner) markInterrupt(planTasks []PlanTask, planState *PlanS
 			continue
 		}
 
-		e.mark(stateMu, planState, task, PlanTaskState{
+		e.mark(stateMu, planState, task, chatCommon.PlanTaskState{
 			TaskID: task.ID,
-			Status: StatusCanceled,
+			Status: chatCommon.StatusCanceled,
 			Err:    "canceled: user interrupted",
 		}, req, artifacts)
 	}
@@ -534,8 +903,8 @@ func (e *PlanChatBotRunner) markInterrupt(planTasks []PlanTask, planState *PlanS
 }
 
 // 波次超时:把未终态任务标记为超时 timeout,返回"是否应终止任务"
-func (e *PlanChatBotRunner) markNotFinish(planTasks []PlanTask, waitErr error, planState *PlanState, stateMu *sync.Mutex,
-	req PlanRequest, artifacts *ArtifactMgr) bool {
+func (e *SopChatBotRunner) markNotFinish(planTasks []chatCommon.PlanTask, waitErr error, planState *chatCommon.PlanState, stateMu *sync.Mutex,
+	req chatCommon.PlanRequest, artifacts *chatCommon.ArtifactMgr) bool {
 	for _, task := range planTasks {
 		stateMu.Lock()
 		curState, ok := planState.TaskStates[task.ID]
@@ -545,26 +914,55 @@ func (e *PlanChatBotRunner) markNotFinish(planTasks []PlanTask, waitErr error, p
 			continue
 		}
 
-		e.mark(stateMu, planState, task, PlanTaskState{
+		e.mark(stateMu, planState, task, chatCommon.PlanTaskState{
 			TaskID: task.ID,
-			Status: StatusTimeout,
+			Status: chatCommon.StatusTimeout,
 			Err:    waitErr.Error(),
 		}, req, artifacts)
 
-		e.addGaps(stateMu, planState, []Gap{{
-			Code:     CodeTaskGateTimeout,
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateTimeout,
 			TaskID:   task.ID,
 			Section:  task.Section,
 			Detail:   "wave unfinished in the timeout:" + waitErr.Error(),
-			Severity: SeverityFail,
+			Severity: chatCommon.SeverityFail,
 		}}, req)
 	}
 
 	return true // 依赖链已断,不再进入后续波次
 }
 
+func (e *SopChatBotRunner) startLLMHeartbeat(ctx context.Context, req chatCommon.PlanRequest, planTask chatCommon.PlanTask) func() {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(time.Duration(20) * time.Second)
+		defer ticker.Stop()
+
+		begin := pCommon.GetDatetimeUtilityInstance().GetNow()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				elapsed := int(time.Since(begin).Seconds())
+				req.Sink.OnTask(planTask, chatCommon.PlanTaskState{
+					TaskID: planTask.ID,
+					Status: chatCommon.StatusRunning,
+					Note:   fmt.Sprintf("%s 生成中… (%ds)", GetTaskLabel(planTask), elapsed),
+				})
+			}
+		}
+	}()
+
+	return func() {
+		close(done)
+	}
+}
+
 // 把断点续跑带回来的产物装进repo
-func resumeArtifact(repo *ArtifactMgr, state *PlanState) {
+func resumeArtifact(repo *chatCommon.ArtifactMgr, state *chatCommon.PlanState) {
 	if state == nil {
 		return
 	}
@@ -575,8 +973,8 @@ func resumeArtifact(repo *ArtifactMgr, state *PlanState) {
 }
 
 // 取某波次里"尚未成功"的可调度任务
-func getSchedulableAt(tasks []PlanTask, wave int, state *PlanState, stateMu *sync.Mutex) []PlanTask {
-	out := make([]PlanTask, 0, 4)
+func getSchedulableAt(tasks []chatCommon.PlanTask, wave int, state *chatCommon.PlanState, stateMu *sync.Mutex) []chatCommon.PlanTask {
+	out := make([]chatCommon.PlanTask, 0, 4)
 
 	for _, task := range tasks {
 		if task.Depth != wave {
@@ -593,7 +991,8 @@ func getSchedulableAt(tasks []PlanTask, wave int, state *PlanState, stateMu *syn
 	return out
 }
 
-func conditionMet(task PlanTask, tasks []PlanTask, planState *PlanState, stateMu *sync.Mutex) bool {
+// conditionMet 条件任务是否激活
+func conditionMet(task chatCommon.PlanTask, tasks []chatCommon.PlanTask, planState *chatCommon.PlanState, stateMu *sync.Mutex) bool {
 	gate := parseGateFailedOf(task.When)
 	if gate == pCommon.BlankString {
 		return false
@@ -607,8 +1006,20 @@ func conditionMet(task PlanTask, tasks []PlanTask, planState *PlanState, stateMu
 			continue
 		}
 
-		if st, ok := planState.TaskStates[candidate.ID]; ok && st.Status == StatusFailed {
+		st, ok := planState.TaskStates[candidate.ID]
+		if !ok || !IsTerminal(st.Status) {
+			continue // 任务还没跑完,谈不上 gate 失败
+		}
+
+		if st.Status == chatCommon.StatusFailed || st.Status == chatCommon.StatusTimeout {
 			return true
+		}
+
+		// warn 级 gap同样视为"报出了问题"(如 ocr_required)
+		for _, gap := range planState.Gaps {
+			if gap.TaskID == candidate.ID {
+				return true
+			}
 		}
 	}
 
@@ -616,7 +1027,7 @@ func conditionMet(task PlanTask, tasks []PlanTask, planState *PlanState, stateMu
 }
 
 // 返回尚未产出的依赖产物
-func missingNeeds(task PlanTask, artifactRepo *ArtifactMgr) []string {
+func missingNeeds(task chatCommon.PlanTask, artifactRepo *chatCommon.ArtifactMgr) []string {
 	missing := make([]string, 0, len(task.Needs))
 
 	for _, need := range task.Needs {
@@ -628,7 +1039,7 @@ func missingNeeds(task PlanTask, artifactRepo *ArtifactMgr) []string {
 	return missing
 }
 
-func getToolDigest(task PlanTask, repo *ArtifactMgr) string {
+func getToolDigest(task chatCommon.PlanTask, repo *chatCommon.ArtifactMgr) string {
 	if task.Kind != chatCommon.PlanTaskTool {
 		return ""
 	}
@@ -650,30 +1061,36 @@ func getAbortReason(ctxErr error) string {
 	return "canceled:" + ctxErr.Error()
 }
 
-func getPlanStatus(aborted bool, abortReason string, state *PlanState) string {
+func getPlanStatus(aborted bool, abortReason string, state *chatCommon.PlanState) string {
 	switch {
 	case strings.HasPrefix(abortReason, "cancel:"):
-		return StatusCanceled
+		return chatCommon.StatusCanceled
 	case strings.HasPrefix(abortReason, "timeout:"):
-		return StatusFailed
+		return chatCommon.StatusFailed
 	case aborted:
-		return StatusCanceled
+		return chatCommon.StatusCanceled
 	}
 
 	for _, gap := range state.Gaps {
-		if gap.Severity == SeverityFail {
-			return StatusFailed
+		if gap.Severity != chatCommon.SeverityFail {
+			continue
 		}
+
+		if st, ok := state.TaskStates[gap.TaskID]; ok && st.Status == chatCommon.StatusSucceeded {
+			continue
+		}
+
+		return chatCommon.StatusFailed
 	}
 
 	for _, taskState := range state.TaskStates {
 		switch taskState.Status {
-		case StatusFailed, StatusTimeout:
-			return StatusFailed
-		case StatusCanceled:
-			return StatusCanceled
+		case chatCommon.StatusFailed, chatCommon.StatusTimeout:
+			return chatCommon.StatusFailed
+		case chatCommon.StatusCanceled:
+			return chatCommon.StatusCanceled
 		}
 	}
 
-	return StatusSucceeded
+	return chatCommon.StatusSucceeded
 }

@@ -23,6 +23,7 @@ import (
 	chatCommon "my.favorite/cclawservice/runtime/common"
 	pCommon "my.favorite/platformutility/common"
 	pException "my.favorite/platformutility/exception"
+	"my.favorite/platformutility/logging"
 )
 
 type TransportPool struct {
@@ -41,7 +42,7 @@ var transportPoolInstance = pCommon.GetSingleton(func() *TransportPool {
 		maxIdleConnectionsPerHost: hCommon.MaxIdleConnectionsPerHost, // default
 		maxIdleConnectionTimeout:  hCommon.MaxIdleConnectionTimeout,
 		maxTLSHandleShakeTimeout:  hCommon.MaxTLSHandleShakeTimeout,
-		maxResponseHeaderTimeout:  hCommon.NonStreamResponseTimeout,
+		maxResponseHeaderTimeout:  hCommon.FirstVisibleWaitTimeout,
 
 		httpClientPool: http.DefaultTransport.(*http.Transport).Clone(),
 	}
@@ -77,18 +78,21 @@ type TransportClient struct {
 	retryPolicy RetryPolicy
 }
 
-func NewTransportClient(responseTimeout int) chatCommon.ITransportClient {
-	if responseTimeout <= 0 {
-		responseTimeout = hCommon.NonStreamResponseTimeout
+func NewTransportClient(nonStreamTimeout, streamTimeout int) chatCommon.ITransportClient {
+	if nonStreamTimeout <= 0 {
+		nonStreamTimeout = hCommon.NonStreamTotalTimeout
+	}
+	if streamTimeout <= 0 {
+		streamTimeout = hCommon.StreamTotalTimeout
 	}
 
 	pool := GetTransportPool()
 
 	return &TransportClient{
-		syncTransport:  &http.Client{Timeout: time.Duration(responseTimeout) * time.Second, Transport: pool.httpClientPool},
-		asyncTransport: &http.Client{Timeout: time.Duration(hCommon.MaxStreamTotalTimeout) * time.Second, Transport: pool.httpClientPool},
+		syncTransport:  &http.Client{Timeout: time.Duration(nonStreamTimeout) * time.Second, Transport: pool.httpClientPool},
+		asyncTransport: &http.Client{Timeout: time.Duration(streamTimeout) * time.Second, Transport: pool.httpClientPool},
 		maxResponse:    hCommon.MaxResponseBytes,
-		streamIdle:     time.Duration(hCommon.StreamResponseTimeout) * time.Second,
+		streamIdle:     time.Duration(hCommon.StreamIdleTimeout) * time.Second,
 		retryPolicy: DefaultRetryPolicy(hCommon.LlmRetryMaxAttempts, hCommon.LlmRetryBaseDelayMs,
 			hCommon.LlmRetryMaxDelayMs, hCommon.LlmRetryJitterRatio),
 	}
@@ -254,6 +258,21 @@ func (t *TransportClient) completeOnce(ctx context.Context, p chatCommon.Provide
 	content := strings.TrimSpace(msg.Content)
 	if len(content) == 0 && len(msg.ToolCalls) == 0 {
 		// 既无内容又无工具调用才是空响应
+		completion, total, promptTokens := 0, 0, 0
+		if usage != nil {
+			completion, total, promptTokens = usage.CompletionTokens, usage.TotalTokens, usage.PromptTokens
+		}
+		logging.LogWarnF("llm empty response: requestId=%s finish=%q prompt=%d completion=%d total=%d",
+			requestId, finish, promptTokens, completion, total)
+
+		// finish=length + 正文 = 思考吃满 max_tokens:同参重试必然复现
+		// 标记为不可重试,交给SopLLMInvoker 提额后重跑
+		if strings.EqualFold(finish, llmproto.FinishReasonLength) {
+			logging.LogWarnF("llm budget exhausted: requestId=%s max_tokens=%d completion=%d took=%s",
+				requestId, req.MaxTokens, completion, pCommon.MilliDiff(start))
+			return llmproto.LlmReply{FinishReason: finish}, false, llmproto.GetLlmBudgetExhaustedError(requestId, finish)
+		}
+
 		return llmproto.LlmReply{FinishReason: finish}, false, llmproto.GetLlmEmptyResponseError(requestId)
 	}
 

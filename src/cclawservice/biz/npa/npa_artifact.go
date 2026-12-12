@@ -78,10 +78,11 @@ func ExtractToolArtifact(toolName, raw string) (ToolArtifact, error) {
 	}
 
 	fields := make(map[string]string, 16)
-	pCommon.FlattenJSON(pCommon.BlankString, payload, maxFieldLength, fields)
+	pCommon.FlattenJSON("", payload, maxFieldLength, fields)
 
 	// 派生字段:需要OCR的父亲目录
-	fields["ocr_dirs"] = ocrDirs(fields["summary.files_need_ocr"])
+	fields["ocr_files"] = ocrFilesFromPayload(payload)
+	fields["ocr_dirs"] = ocrDirsFromFiles(fields["ocr_files"])
 	artifact := ToolArtifact{
 		Name:   spec.Name,
 		TAKind: spec.TAKind,
@@ -89,42 +90,69 @@ func ExtractToolArtifact(toolName, raw string) (ToolArtifact, error) {
 	}
 
 	for _, key := range spec.RefKeys {
-		if ref := strings.TrimSpace(fields[key]); ref != pCommon.BlankString {
+		if ref := strings.TrimSpace(fields[key]); ref != "" {
 			artifact.Ref = ref
 			break
 		}
 	}
 
-	if artifact.Ref == pCommon.BlankString {
+	if artifact.Ref == "" {
 		return ToolArtifact{}, fmt.Errorf("artifact extract: outcome path %s not found(%v)", toolName, spec.RefKeys)
 	}
 
 	return artifact, nil
 }
 
-func ocrDirs(filesNeedOCR string) string {
-	if strings.TrimSpace(filesNeedOCR) == pCommon.BlankString {
-		return pCommon.BlankString
+func ocrFilesFromPayload(payload map[string]interface{}) string {
+	summary, ok := payload["summary"].(map[string]interface{})
+	if !ok {
+		return ""
+	}
+
+	items, ok := summary["files_need_ocr"].([]interface{})
+	if !ok {
+		return ""
+	}
+
+	files := make([]string, 0, len(items))
+	for _, item := range items {
+		switch typed := item.(type) {
+		case string: // 兼容旧版本
+			if file := strings.TrimSpace(typed); file != "" {
+				files = append(files, file)
+			}
+		case map[string]interface{}:
+			if file := strings.TrimSpace(fmt.Sprintf("%v", typed["file"])); file != "" && file != "<nil>" {
+				files = append(files, file)
+			}
+		}
+	}
+
+	return strings.Join(files, ",")
+}
+
+// 根据OCR文件推导父目录,保留"."
+func ocrDirsFromFiles(files string) string {
+	if strings.TrimSpace(files) == "" {
+		return ""
 	}
 
 	seen := make(map[string]struct{}, 4)
-	for _, file := range strings.Split(filesNeedOCR, ",") {
-		if file == pCommon.BlankString {
+	dirs := make([]string, 0, 4)
+	for _, file := range strings.Split(files, ",") {
+		if file = strings.TrimSpace(file); file == "" {
 			continue
 		}
 
 		dir := path.Dir(strings.ReplaceAll(file, "\\", "/"))
-		if dir == "." || dir == "/" || dir == pCommon.BlankString {
+		if _, hit := seen[dir]; hit {
 			continue
 		}
 
 		seen[dir] = struct{}{}
-	}
-
-	dirs := make([]string, 0, len(seen))
-	for dir := range seen {
 		dirs = append(dirs, dir)
 	}
+
 	sort.Strings(dirs)
 	return strings.Join(dirs, ",")
 }

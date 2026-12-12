@@ -23,12 +23,12 @@ type ReportSpec struct {
 
 func (r ReportSpec) NormalizePaths(workRoot string) ReportSpec {
 	raw := strings.TrimSpace(r.ProjectDir)
-	if raw == pCommon.BlankString {
+	if raw == "" {
 		return r
 	}
 
 	resolved, err := pCommon.ResolvePath(raw, workRoot)
-	if err != nil || strings.TrimSpace(resolved) == pCommon.BlankString {
+	if err != nil || strings.TrimSpace(resolved) == "" {
 		return r
 	}
 
@@ -71,7 +71,7 @@ func (r ReportSpec) WithField(key, value string) myCommon.ISpec {
 
 func (r ReportSpec) Brief() string {
 	archiveNo := strings.TrimSpace(r.ArchiveNo)
-	if archiveNo == pCommon.BlankString {
+	if archiveNo == "" {
 		archiveNo = "(空)"
 	}
 

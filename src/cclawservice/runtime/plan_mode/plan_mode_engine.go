@@ -21,6 +21,7 @@ import (
 	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/cclawservice/harness/toolexecutor"
 	"my.favorite/cclawservice/model/dataobject"
+	chatCommon "my.favorite/cclawservice/runtime/common"
 	"my.favorite/cclawservice/runtime/cost"
 	"my.favorite/platformutility/apperr"
 	pCommon "my.favorite/platformutility/common"
@@ -34,7 +35,7 @@ import (
 type PlanModeEngineParams struct {
 	Config     config.ChatConfig
 	Negotiator INegotiator // nil -> NopNegotiator
-	Storage    IPlanStorage
+	Storage    chatCommon.IPlanStorage
 	ConGate    concurrency.IConcurrencyController
 	Extractors *Extractors
 	Barriers   *BarrierRepository
@@ -44,7 +45,7 @@ type PlanModeEngine struct {
 	chatConfig config.ChatConfig
 	negotiator INegotiator
 	conGate    concurrency.IConcurrencyController
-	storage    IPlanStorage
+	storage    chatCommon.IPlanStorage
 	extractors *Extractors
 	barriers   *BarrierRepository
 }
@@ -66,7 +67,7 @@ func NewPlanModeEngine(engineParams PlanModeEngineParams) *PlanModeEngine {
 	}
 	storage := engineParams.Storage
 	if storage == nil {
-		storage = NopPlanStorage{}
+		storage = chatCommon.NopPlanStorage{}
 	}
 	return &PlanModeEngine{
 		chatConfig: engineParams.Config,
@@ -120,16 +121,19 @@ func (engine *PlanModeEngine) Run(ctx context.Context, engineInput PlanModeEngin
 		sink = cCommon.NopSink{}
 	}
 
-	runner := NewPlanChatBotRunner(PlanChatBotParams{
+	runner := NewSopChatBotRunner(SopChatBotParams{
 		ConGate:    engine.conGate,
 		Sink:       sink,
 		Extractors: engine.extractors,
 		Barriers:   engine.barriers,
 		PlanStorge: engine.storage,
+
+		LLM:     engineInput.LLM,
+		Checker: engineInput.Checker,
 	})
 
 	ctx = observatory.WithStage(ctx, observatory.StageExecution) // 添加阶段标识
-	planResult, err := runner.Run(ctx, PlanRequest{
+	planResult, err := runner.Run(ctx, chatCommon.PlanRequest{
 		AgentId:      engineInput.AgentID,
 		TurnID:       engineInput.TurnID,
 		SessionID:    engineInput.SessionID,
@@ -137,6 +141,8 @@ func (engine *PlanModeEngine) Run(ctx context.Context, engineInput PlanModeEngin
 		Spec:         engineInput.Spec,
 		Sink:         NewNegotiationEventSink(sink, len(engineInput.Plan.Tasks)),
 		Tool:         engineInput.Tool,
+		LLM:          engineInput.LLM,
+		Checker:      engineInput.Checker,
 		ResumedState: engine.loadResumeState(ctx, engineInput.SessionID, engineInput.TurnID, engineInput.Plan),
 		StartAt:      engineInput.StartAt,
 	})
@@ -155,7 +161,7 @@ func (engine *PlanModeEngine) Run(ctx context.Context, engineInput PlanModeEngin
 
 // PreviewPlan 把SOP大纲展开成计划,并向用户播报预览
 // 展开失败不会回退为错误,而是降级为单轮(返回 ok = false)
-func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.SkillDocument, spec bizCommon.ISpec, targets []NegotiationTarget, sink cCommon.ISink) (Plan, bool) {
+func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.SkillDocument, spec bizCommon.ISpec, targets []NegotiationTarget, sink cCommon.ISink) (chatCommon.Plan, bool) {
 	if sink == nil {
 		sink = cCommon.NopSink{}
 	}
@@ -163,7 +169,7 @@ func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.Sk
 	projectDir := spec.Fields()["project_dir"]
 	scale := cost.ScanMaterialScale(projectDir)
 
-	defaultPlanArgs := DefaultPlanArguments()
+	defaultPlanArgs := chatCommon.DefaultPlanArguments()
 	defaultPlanArgs.KnownTools = hCommon.ConvertBasicTools2Map(doc.FrontMatter)
 	defaultPlanArgs.ScaleSnapshot = scale
 
@@ -171,7 +177,7 @@ func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.Sk
 	if err != nil {
 		logging.LogWarnF("plan mode:build plan failed,skill=%s,turn=%s,error=%s", skillID, turnID, err.Error())
 		sink.OnNotice(cCommon.ChatNoticeIncomplete, "流程定义有误,已改为直接回答:"+err.Error())
-		return Plan{}, false
+		return chatCommon.Plan{}, false
 	}
 
 	// 多目标
@@ -220,7 +226,7 @@ func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.Sk
 
 // SaveDraft 只落计划、不执行:审批通过前留一份可审计的快照
 // 此函数不会产生重复行,真正执行时会被同一条记录覆盖
-func (engine *PlanModeEngine) SaveDraft(ctx context.Context, negID, turnID, sessionID string, plan Plan, spec bizCommon.ISpec) error {
+func (engine *PlanModeEngine) SaveDraft(ctx context.Context, negID, turnID, sessionID string, plan chatCommon.Plan, spec bizCommon.ISpec) error {
 	if engine.storage == nil {
 		return nil
 	}
@@ -236,7 +242,7 @@ func (engine *PlanModeEngine) SaveDraft(ctx context.Context, negID, turnID, sess
 		}
 	}
 
-	return engine.storage.MarkPlanStatus(ctx, negID, StatusPending)
+	return engine.storage.MarkPlanStatus(ctx, negID, chatCommon.StatusPending)
 }
 
 func (engine *PlanModeEngine) MarkPlanStatus(ctx context.Context, negID string, status string) error {
@@ -249,7 +255,7 @@ func (engine *PlanModeEngine) MarkPlanStatus(ctx context.Context, negID string, 
 
 // ============================= private functions & methods ===============================
 
-func (engine *PlanModeEngine) loadResumeState(ctx context.Context, sessionId, turnID string, plan Plan) *PlanState {
+func (engine *PlanModeEngine) loadResumeState(ctx context.Context, sessionId, turnID string, plan chatCommon.Plan) *chatCommon.PlanState {
 	if engine.storage == nil {
 		return nil
 	}

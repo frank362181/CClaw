@@ -2,9 +2,12 @@ package plan_mode
 
 import (
 	"fmt"
+	"strings"
 	"sync/atomic"
 
 	"my.favorite/cclawservice/common"
+	chatCommon "my.favorite/cclawservice/runtime/common"
+	pCommon "my.favorite/platformutility/common"
 )
 
 type NegotiationEventSink struct {
@@ -14,7 +17,7 @@ type NegotiationEventSink struct {
 	done  atomic.Int64
 }
 
-var _ IPlanEventSink = (*NegotiationEventSink)(nil)
+var _ chatCommon.IPlanEventSink = (*NegotiationEventSink)(nil)
 
 func NewNegotiationEventSink(sink common.ISink, total int) *NegotiationEventSink {
 	if sink == nil {
@@ -27,25 +30,29 @@ func NewNegotiationEventSink(sink common.ISink, total int) *NegotiationEventSink
 	}
 }
 
-func (sink *NegotiationEventSink) OnTask(task PlanTask, state PlanTaskState) {
+func (sink *NegotiationEventSink) OnTask(task chatCommon.PlanTask, state chatCommon.PlanTaskState) {
 	label := GetTaskLabel(task)
 
 	switch state.Status {
-	case StatusRunning:
-		sink.sink.OnStatus("plan.running:", label+"执行中...")
-	case StatusSucceeded:
-		sink.sink.OnStatus("plan done", fmt.Sprintf("%s 完成 (%d / %d)", label, sink.done.Add(1), sink.total))
-	case StatusBlocked, StatusSkipped, StatusCanceled:
-		sink.sink.OnStatus("plan skipped", label+"跳过")
-	case StatusFailed, StatusTimeout:
+	case chatCommon.StatusRunning:
+		text := label + "执行中..."
+		if note := strings.TrimSpace(state.Note); note != pCommon.BlankString {
+			text = note
+		}
+		sink.sink.OnStatus(common.ChatStatusPlanTaskRunning, text)
+	case chatCommon.StatusSucceeded:
+		sink.sink.OnStatus(common.ChatStatusPlanTaskDone, fmt.Sprintf("%s 完成 (%d / %d)", label, sink.done.Add(1), sink.total))
+	case chatCommon.StatusBlocked, chatCommon.StatusSkipped, chatCommon.StatusCanceled:
+		sink.sink.OnStatus(common.ChatStatusPlanTaskSkipped, label+"跳过")
+	case chatCommon.StatusFailed, chatCommon.StatusTimeout:
 		sink.sink.OnNotice(common.ChatNoticeError, fmt.Sprintf("%s 失败:%s", label, state.Err))
 	}
 }
 
-func (sink *NegotiationEventSink) OnGate(task PlanTask, gaps []Gap) {
+func (sink *NegotiationEventSink) OnGate(task chatCommon.PlanTask, gaps []chatCommon.Gap) {
 	for _, gap := range gaps {
 		code := common.ChatNoticeIncomplete
-		if gap.Severity == SeverityFail {
+		if gap.Severity == chatCommon.SeverityFail {
 			code = common.ChatNoticeError
 		}
 

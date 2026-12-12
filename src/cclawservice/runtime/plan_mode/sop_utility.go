@@ -6,11 +6,13 @@ package plan_mode
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	bizCommon "my.favorite/cclawservice/biz/common"
 	cCommon "my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/common/llmproto"
+	chatCommon "my.favorite/cclawservice/runtime/common"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/common/hash"
 )
@@ -20,10 +22,10 @@ const planSnapshotVersion = 1
 
 type planWriteFormat struct {
 	Version int `json:"version"`
-	Plan
+	chatCommon.Plan
 }
 
-func MarshalPlanToJson(plan Plan) (string, error) {
+func MarshalPlanToJson(plan chatCommon.Plan) (string, error) {
 	data, err := pCommon.MarshalJson(planWriteFormat{
 		Version: planSnapshotVersion,
 		Plan:    plan,
@@ -36,14 +38,14 @@ func MarshalPlanToJson(plan Plan) (string, error) {
 	return data, nil
 }
 
-func UnmarshalPlanFromJson(text string) (Plan, error) {
+func UnmarshalPlanFromJson(text string) (chatCommon.Plan, error) {
 	var writeFormat planWriteFormat
 	if err := pCommon.UnmarshalJson(text, &writeFormat); err != nil {
-		return Plan{}, fmt.Errorf("plan digest: unmarshal failed: %w", err)
+		return chatCommon.Plan{}, fmt.Errorf("plan digest: unmarshal failed: %w", err)
 	}
 
 	if writeFormat.Version != planSnapshotVersion {
-		return Plan{}, fmt.Errorf("plan digest: version mismatch, want %d, got %d", planSnapshotVersion, writeFormat.Version)
+		return chatCommon.Plan{}, fmt.Errorf("plan digest: version mismatch, want %d, got %d", planSnapshotVersion, writeFormat.Version)
 	}
 
 	return writeFormat.Plan, nil
@@ -51,7 +53,7 @@ func UnmarshalPlanFromJson(text string) (Plan, error) {
 
 // GetFingerprintOfPlan 这里要去掉Targets/Warnings(包含LLM生成的reason文案,会有较大的幻觉)
 // 若计入指纹,同一turn重新展开时很有可能导致plan不一致
-func GetFingerprintOfPlan(plan Plan) string {
+func GetFingerprintOfPlan(plan chatCommon.Plan) string {
 	executable := plan
 
 	// 展示/估算字段不参与指纹计算
@@ -77,7 +79,8 @@ func GetFingerprintOfPlan(plan Plan) string {
 
 func IsTerminal(status string) bool {
 	switch status {
-	case StatusSucceeded, StatusFailed, StatusSkipped, StatusBlocked, StatusCanceled, StatusTimeout:
+	case chatCommon.StatusSucceeded, chatCommon.StatusFailed, chatCommon.StatusSkipped, chatCommon.StatusBlocked,
+		chatCommon.StatusCanceled, chatCommon.StatusTimeout:
 		return true
 	default:
 		return false
@@ -87,7 +90,7 @@ func IsTerminal(status string) bool {
 // GetSOPChatResultSummary 面向用户的执行摘要
 // 分母"计划任务总数"而不是"已进 TaskStates的数量"
 // 否则波次中断会把共N步报成只执行 n 步
-func GetSOPChatResultSummary(result PlanResult, total int) string {
+func GetSOPChatResultSummary(result chatCommon.PlanResult, total int) string {
 	if result.State == nil {
 		return pCommon.BlankString
 	}
@@ -99,25 +102,73 @@ func GetSOPChatResultSummary(result PlanResult, total int) string {
 	lines := make([]string, 0, 6)
 	lines = append(lines, fmt.Sprintf("计划 %d 个步骤(成功 %d,失败 %d,阻塞 %d,跳过 %d,取消 %d)。",
 		total,
-		count[StatusSucceeded],
-		count[StatusFailed]+count[StatusTimeout],
-		count[StatusBlocked],
-		count[StatusSkipped],
-		count[StatusCanceled],
+		count[chatCommon.StatusSucceeded],
+		count[chatCommon.StatusFailed]+count[chatCommon.StatusTimeout],
+		count[chatCommon.StatusBlocked],
+		count[chatCommon.StatusSkipped],
+		count[chatCommon.StatusCanceled],
 	))
+	degraded := make([]string, 0, 2)
+	for taskId, st := range result.State.TaskStates {
+		if strings.HasPrefix(st.Err, "degraded:") {
+			degraded = append(degraded, taskId)
+		}
+	}
+	if len(degraded) > 0 {
+		sort.Strings(degraded)
+		lines = append(lines, fmt.Sprintf("降级 %d 段（内容为占位，需人工补写）：%s", len(degraded), strings.Join(degraded, "、")))
+	}
 	if names := result.State.SortedArtifacts(); len(names) > 0 {
 		lines = append(lines, "产出:"+strings.Join(names, "、"))
 	}
 
-	fails := make([]string, 0, len(result.Gaps))
+	// 失败按"根因码"聚合:同一个code只列一次并给次数 + 首条细节
+	type cause struct {
+		count   int
+		detail  string
+		blocked bool // 是否阻断
+	}
+	causes := make(map[string]*cause, 4)
+	order := make([]string, 0, 4)
 	for _, gap := range result.Gaps {
-		if gap.Severity == SeverityFail {
-			fails = append(fails, gap.Code)
+		if gap.Severity != chatCommon.SeverityFail {
+			continue
+		}
+
+		item, ok := causes[gap.Code]
+		if !ok {
+			item = &cause{detail: gap.Detail}
+			causes[gap.Code] = item
+			order = append(order, gap.Code)
+		}
+		item.count++
+		if item.detail == pCommon.BlankString {
+			item.detail = gap.Detail
+		}
+		if gap.Code == chatCommon.CodeTaskGateFailed {
+			item.blocked = true // 依赖被上游阻断,不是新问题
 		}
 	}
 
-	if len(fails) > 0 {
-		lines = append(lines, "未通过的校验:"+strings.Join(fails, "、"))
+	if len(order) > 0 {
+		sort.SliceStable(order, func(i, j int) bool { return !causes[order[i]].blocked && causes[order[j]].blocked })
+		parts := make([]string, 0, len(order))
+		for _, code := range order {
+			item := causes[code]
+			text := code
+			if item.count > 1 {
+				text = fmt.Sprintf("%s (%d)", code, item.count)
+			}
+			if item.detail != pCommon.BlankString {
+				text += "(" + pCommon.TruncateRunes(item.detail, 120, cCommon.TruncatedMarker) + ")"
+			}
+			parts = append(parts, text)
+		}
+		lines = append(lines, "未通过的校验："+strings.Join(parts, "；"))
+
+		if _, ok := causes[chatCommon.CodeTaskGateUnImplemented]; ok {
+			lines = append(lines, "说明：计划里有执行器未实现的任务类型（llm/check），报告未生成。")
+		}
 	}
 
 	return strings.Join(lines, "\n")
@@ -161,4 +212,49 @@ func DescribeToolCalls(calls []llmproto.ToolCall) string {
 	}
 
 	return builder.String()
+}
+
+// CountFailCheckResponse 从检查的响应结果中计算Fail的数量
+func CountFailCheckResponse(checkResponses []chatCommon.CheckTaskResponse) int {
+	n := 0
+	for _, checkResponse := range checkResponses {
+		if checkResponse.Fail {
+			n++
+		}
+	}
+
+	return n
+}
+
+// CheckFirstFailDetail 返回第一个错误的检查结论的详细信息
+func CheckFirstFailDetail(checkResponses []chatCommon.CheckTaskResponse) string {
+	for _, checkResponse := range checkResponses {
+		if checkResponse.Fail {
+			return checkResponse.Code + ":" + checkResponse.Detail
+		}
+	}
+
+	return pCommon.BlankString
+}
+
+func BuildCheckVerdict(planTask chatCommon.PlanTask, checkResponses []chatCommon.CheckTaskResponse) string {
+	var sb strings.Builder
+	sb.WriteString("# 校验结论 " + planTask.ID + "\n")
+	if len(checkResponses) == 0 {
+		sb.WriteString("- 全部通过\n")
+		return sb.String()
+	}
+
+	for _, checkResponse := range checkResponses {
+		level := "WARN"
+		switch {
+		case checkResponse.Fail:
+			level = "FAIL"
+		case checkResponse.Passed:
+			level = "PASS"
+		}
+
+		sb.WriteString(fmt.Sprintf("- [%s] %s: %s\n", level, checkResponse.Code, checkResponse.Detail))
+	}
+	return sb.String()
 }

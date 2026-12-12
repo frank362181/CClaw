@@ -52,7 +52,7 @@ func TestTurnRunnerInvoke_PicksLooperByStream(t *testing.T) {
 			syncLooper := &fakeToolLooper{}
 			asyncLooper := &fakeToolLooper{}
 
-			r := &TurnRunner{
+			r := &SimpleChatBotRunner{
 				syncLooper:  syncLooper,
 				asyncLooper: asyncLooper,
 			}
@@ -78,7 +78,7 @@ func TestTurnRunnerInvoke_NoToolsSkipsLoopers(t *testing.T) {
 	syncLooper := &fakeToolLooper{}
 	asyncLooper := &fakeToolLooper{}
 
-	r := &TurnRunner{
+	r := &SimpleChatBotRunner{
 		syncLooper:  syncLooper,
 		asyncLooper: asyncLooper,
 		assembler:   stubAssembler{},

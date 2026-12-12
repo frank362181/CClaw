@@ -76,24 +76,25 @@ func (kind AgentDocumentKind) String() string {
 
 // LLM 调用重试 / 单次请求空闲超时/流式空闲超时 / SSE 心跳相关配置(秒或毫秒;<=0 表示禁用)。
 const (
-	AgentRunTimeout  = 600                          //Agent单次聊天运行超时时间(工具循环+LLM生成)
-	ChatRunTimeout   = "CCLAW_CHAT_RUN_TIMEOUT_SEC" //聊天最长的时间环境变量
-	AgentToolLoopMax = 100                          // function-calling 工具循环的最大迭代次数(防止模型反复请求工具导致死循环/超时)。
+	AgentRunTimeout = 600 //Agent单次聊天运行超时时间(工具循环+LLM生成)
+
+	EnvSimpleChatRunTimeout = "SIMPLE_CHAT_RUN_TIMEOUT_SEC" //简单聊天最长的时间环境变量
+	SimpleChatRunTimeout    = 600                           // 简单聊天单次最大运行超时时间(工具循环 + LLM生成)
+
+	EnvPlanModeChatRunTimeout = "PLAN_MODE_CHAT_RUN_TIMEOUT_SEC" // plan mode模式下聊天的超时环境变量
+	PlanModeChatRunTimeout    = 45 * 60                          // unit = second
+
+	AgentToolLoopMax = 100 // function-calling 工具循环的最大迭代次数(防止模型反复请求工具导致死循环/超时)。
 
 	// MaxIdleConnectionsPerHost ------------- 超时
 	MaxIdleConnectionsPerHost = 128 // 单个LLM供应商最大的链接数
 	MaxIdleConnectionTimeout  = 90  // http链接超时时间，second
 	MaxTLSHandleShakeTimeout  = 10  // http 握手超时
 
-	NonStreamResponseTimeout       = 60  // 单次 LLM 同步请求的默认超时，同步情况下起作用
-	StreamResponseTimeout          = 60  // 流式读取空闲上限(秒):LLM无返回的最大时间
-	SSEStreamHeartbeatSecs         = 15  // SSE 空闲心跳间隔(秒)
-	SSEStreamHeartbeatDrainTimeout = 5   // SSE 空闲routine退出的最大时间
-	MaxStreamTotalTimeout          = 600 // 流式最大的超时时间
-	ChatThinkingLimitTimeout       = 90  // 只是思考无正文内容的最大超时时间
-	ChatStallLimitTimeout          = 300 // 工具执行硬性兜底停止时间:工具卡死/上游静默
-
-	ToolCallingHeartbeatInterval = 3 //工具调用超时时间，unit = second,用于区分是长时间挂起还是工具在执行
+	FirstVisibleWaitTimeout = 60  // 首字节等待的最大超时时间
+	NonStreamTotalTimeout   = 60  // 非流式单次 LLM 请求的默认超时，同步情况下起作用
+	StreamTotalTimeout      = 600 // 流式最大的超时时间
+	StreamIdleTimeout       = 60  // 流式空闲上限(秒):LLM无返回的最大时间
 
 	MaxDegradeRounds = 2 // 降级重试的次数,第一次正常,第2次开始才降级
 
@@ -384,6 +385,12 @@ const (
 	SOPStepKindCheck = "check"
 )
 
+// SOPStepArgs SOP 工具入参模板
+// 注意：YAML 标量会被**统一转成字符串**下发（bool → "true"/"false"，int → "123"）
+// 因此脚本侧**禁止**用 `bool(opts.get("x"))` 这类宽松判断
+// 必须严格解析（"false"/"0"/"no"/"off" 视为 False），否则 `x: false` 会变成真值
+type SOPStepArgs map[string]string
+
 // SkillSOPStep 表示SKILL.md中SOP的定义部分
 type SkillSOPStep struct {
 	ID   string `json:"id,omitempty" yaml:"id,omitempty"`
@@ -417,9 +424,6 @@ type SkillSOPStep struct {
 	MaxRounds int    `json:"maxRounds,omitempty" yaml:"max_rounds,omitempty"` // 修复轮次，default=2
 }
 
-// SOPStepArgs SOP 工具入参模板
-type SOPStepArgs map[string]string
-
 // SOPStepContract 产出契约,写入提示词并参与评估
 type SOPStepContract struct {
 	// 引用要求:required 表示没出数字必须带(文件,页)
@@ -430,6 +434,9 @@ type SOPStepContract struct {
 
 	// 正文字节上限(0表示不限制）
 	MaxChars int `json:"maxChars,omitempty" yaml:"max_chars,omitempty"`
+
+	// 单次输出 max_tokens 上限(0 按章节默认/全局默认)。SKILL.md 里可写max_tokens
+	MaxTokens int `json:"maxTokens,omitempty" yaml:"max_tokens,omitempty"`
 }
 
 // SkillDocument 表示一个已解析的 SKILL.md 文档

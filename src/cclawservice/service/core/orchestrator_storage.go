@@ -24,6 +24,7 @@ import (
 	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/cclawservice/model/dataaccessor"
 	"my.favorite/cclawservice/model/dataobject"
+	chatCommon "my.favorite/cclawservice/runtime/common"
 	"my.favorite/cclawservice/runtime/plan_mode"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/logging"
@@ -57,14 +58,14 @@ func GetOrchestratorStorage(accessor dataaccessor.IOrchestratorAccessor) *Orches
 
 // 编译期间检查:必须同时满足写端口与读端口
 var (
-	_ plan_mode.IPlanStorage = (*OrchestratorStorage)(nil)
+	_ chatCommon.IPlanStorage = (*OrchestratorStorage)(nil)
 )
 
 func (o *OrchestratorStorage) Ready() bool {
 	return o != nil && o.accessor != nil
 }
 
-func (o *OrchestratorStorage) Load(ctx context.Context, sessionId, turnId string) (*plan_mode.PlanResumer, error) {
+func (o *OrchestratorStorage) Load(ctx context.Context, sessionId, turnId string) (*chatCommon.PlanResumer, error) {
 	if !o.Ready() {
 		return nil, nil
 	}
@@ -90,14 +91,14 @@ func (o *OrchestratorStorage) Load(ctx context.Context, sessionId, turnId string
 		return nil, nil
 	}
 
-	state := plan_mode.NewPlanState(turnId, plan.SessionId, plan.SkillId, spec)
+	state := chatCommon.NewPlanState(turnId, plan.SessionId, plan.SkillId, spec)
 	tasks, err := o.accessor.ListTasks(plan.SessionId, turnId)
 	if err != nil {
 		return nil, err
 	}
 
 	for _, task := range tasks {
-		state.TaskStates[task.TaskId] = plan_mode.PlanTaskState{
+		state.TaskStates[task.TaskId] = chatCommon.PlanTaskState{
 			TaskID:   task.TaskId,
 			Status:   task.Status,
 			Tries:    task.Tries,
@@ -123,13 +124,13 @@ func (o *OrchestratorStorage) Load(ctx context.Context, sessionId, turnId string
 		}
 
 		content := pCommon.BlankString
-		if value, hit := fields[plan_mode.ArtifactContentField]; hit {
+		if value, hit := fields[bizCommon.ArtifactContentField]; hit {
 			content = value
-			delete(fields, plan_mode.ArtifactContentField)
+			delete(fields, bizCommon.ArtifactContentField)
 		}
 
 		// 同名多 version:按 version生序覆盖,最终留下最新版本
-		state.Artifacts[artifact.Name] = plan_mode.Artifact{
+		state.Artifacts[artifact.Name] = bizCommon.Artifact{
 			Name:         artifact.Name,
 			ArtifactKind: artifact.Kind,
 			AbsolutePath: artifact.Ref,
@@ -145,19 +146,19 @@ func (o *OrchestratorStorage) Load(ctx context.Context, sessionId, turnId string
 	}
 
 	for _, gap := range gaps {
-		state.Gaps = append(state.Gaps, plan_mode.Gap{
+		state.Gaps = append(state.Gaps, chatCommon.Gap{
 			Code:     gap.Code,
 			TaskID:   gap.TaskId,
 			Section:  gap.Section,
 			Detail:   gap.Detail,
-			Severity: plan_mode.ParseSeverity(gap.Severity),
+			Severity: chatCommon.ParseSeverity(gap.Severity),
 		})
 		if gap.Round > state.Round {
 			state.Round = gap.Round
 		}
 	}
 
-	return &plan_mode.PlanResumer{
+	return &chatCommon.PlanResumer{
 		PlanDigest: plan.JsonDigest,
 		PlanJson:   plan.PlattenJson,
 		SpecJson:   plan.SpecJson,
@@ -166,7 +167,7 @@ func (o *OrchestratorStorage) Load(ctx context.Context, sessionId, turnId string
 	}, nil
 }
 
-func (o *OrchestratorStorage) SavePlan(ctx context.Context, negID, turnID, sessionID string, plan plan_mode.Plan, spec bizCommon.ISpec) error {
+func (o *OrchestratorStorage) SavePlan(ctx context.Context, negID, turnID, sessionID string, plan chatCommon.Plan, spec bizCommon.ISpec) error {
 	if !o.Ready() {
 		return nil
 	}
@@ -226,7 +227,7 @@ func (o *OrchestratorStorage) MarkPlanStatus(ctx context.Context, negId string, 
 	return nil
 }
 
-func (o *OrchestratorStorage) SaveTask(ctx context.Context, turnID string, planTask plan_mode.PlanTask, state plan_mode.PlanTaskState, inputDigest string) error {
+func (o *OrchestratorStorage) SaveTask(ctx context.Context, turnID string, planTask chatCommon.PlanTask, state chatCommon.PlanTaskState, inputDigest string) error {
 	if !o.Ready() {
 		return nil
 	}
@@ -236,10 +237,10 @@ func (o *OrchestratorStorage) SaveTask(ctx context.Context, turnID string, planT
 	now := pCommon.GetDatetimeUtilityInstance().GetNow().Unix()
 
 	// 真正进入过状态才需要登记
-	if state.Status == plan_mode.StatusRunning ||
-		state.Status == plan_mode.StatusSucceeded ||
-		state.Status == plan_mode.StatusFailed ||
-		state.Status == plan_mode.StatusTimeout {
+	if state.Status == chatCommon.StatusRunning ||
+		state.Status == chatCommon.StatusSucceeded ||
+		state.Status == chatCommon.StatusFailed ||
+		state.Status == chatCommon.StatusTimeout {
 		o.lock.Lock()
 		if seen, ok := o.firstSee[key]; ok {
 			startedAt = seen
@@ -279,7 +280,7 @@ func (o *OrchestratorStorage) SaveTask(ctx context.Context, turnID string, planT
 	return nil
 }
 
-func (o *OrchestratorStorage) SaveGaps(ctx context.Context, turnID string, round int, gaps []plan_mode.Gap) error {
+func (o *OrchestratorStorage) SaveGaps(ctx context.Context, turnID string, round int, gaps []chatCommon.Gap) error {
 	if !o.Ready() || len(gaps) == 0 {
 		return nil
 	}
@@ -307,7 +308,7 @@ func (o *OrchestratorStorage) SaveGaps(ctx context.Context, turnID string, round
 	return nil
 }
 
-func (o *OrchestratorStorage) SaveArtifact(ctx context.Context, turnID string, artifact plan_mode.Artifact) error {
+func (o *OrchestratorStorage) SaveArtifact(ctx context.Context, turnID string, artifact bizCommon.Artifact) error {
 	if !o.Ready() || artifact.Name == pCommon.BlankString {
 		return nil
 	}
@@ -319,14 +320,21 @@ func (o *OrchestratorStorage) SaveArtifact(ctx context.Context, turnID string, a
 		fields[key] = value
 	}
 
-	if artifact.ArtifactKind == plan_mode.ArtifactKindText {
-		ref = pCommon.BlankString
+	if artifact.ArtifactKind == bizCommon.ArtifactKindText {
+		// 文本产物同时保留正文和落盘路径
+		// - 正文:续跑/校验直接读,不依赖临时文件
+		// - 路径:工具按 ${x.path}传参,避免正文进入参数
 		size = int64(len(artifact.Context))
 		if artifact.Context != pCommon.BlankString {
-			fields[plan_mode.ArtifactContentField] = artifact.Context
+			fields[bizCommon.ArtifactContentField] = artifact.Context
+		}
+		if path := strings.TrimSpace(artifact.AbsolutePath); path != pCommon.BlankString {
+			ref = path
+			fields["path"] = path
+		} else {
+			ref = pCommon.BlankString
 		}
 	} else if artifact.AbsolutePath != pCommon.BlankString {
-
 		info, statErr := os.Stat(artifact.AbsolutePath)
 		switch {
 		case statErr != nil:

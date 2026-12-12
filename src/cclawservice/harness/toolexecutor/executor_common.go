@@ -33,16 +33,22 @@ func (s SystemToolName) String() string {
 }
 
 const (
-	EnvToolRoundTimeoutName     = "CCLAW_TOOL_ROUND_TIMEOUT"
-	EnvToolRoundWaitTimeoutName = "CCLAW_TOOL_WAIT_TIMEOUT"
+	EnvToolRoundTimeout     = "CCLAW_TOOL_ROUND_TIMEOUT"
+	EnvToolRoundWaitTimeout = "CCLAW_TOOL_WAIT_TIMEOUT"
+
+	EnvScriptExecutionTimeout = "CCLAW_SCRIPT_TIMEOUT_SEC" // py脚本执行的超时时间的环境变量名
+
+	EnvScriptMaxInputParamSize = "CCLAW_SCRIPT_MAX_INPUT_PARAM_SIZE" // skill的执行脚本输入参数的环境变量
+
+	ToolCallingHeartbeatInterval = 3 //工具调用的心跳，unit = second,用于区分是长时间挂起还是工具在执行
 
 	DefaultToolRoundTimeout = 60 // 工具调用正常收敛时长
 	DefaultToolWaitTimeout  = 5  // 工具调用取消的上限时长
 
-	scriptBin          = "python3"         // 脚本解释器(与 SKILL.md requires.bins 对齐)
-	scriptRunTimeout   = 120 * time.Second // 单次脚本执行默认超时(OCR/大目录耗时,可用 CCLAW_SCRIPT_TIMEOUT_SEC 覆盖)
-	scriptMaxOutput    = 256 * 1024        // stdout/stderr 各 256KB 上限
-	scriptMaxInputJSON = 64 * 1024         // 传入参数 JSON 上限
+	scriptBin               = "python3"         // 脚本解释器(与 SKILL.md requires.bins 对齐)
+	scriptRunTimeout        = 120 * time.Second // 单次脚本执行默认超时(OCR/大目录耗时,可用 CCLAW_SCRIPT_TIMEOUT_SEC 覆盖)
+	scriptMaxOutputSize     = 256 * 1024        // stdout/stderr 各 256KB 上限
+	scriptMaxInputParamSize = 8 * 1024 * 1024   // 传入参数 JSON 上限
 )
 
 // IToolExecutedWrapper 工具执行策略:同步接口串行、流式接口同轮并行 + 进度汇集

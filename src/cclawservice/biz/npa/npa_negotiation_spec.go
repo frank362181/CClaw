@@ -147,7 +147,7 @@ func (sn *DdNegotiationSpec) Default(fm hCommon.SkillFrontMatter) (myCommon.ISpe
 
 func (sn *DdNegotiationSpec) FormatIssues(issues []string) string {
 	if len(issues) == 0 {
-		return pCommon.BlankString
+		return ""
 	}
 
 	lines := make([]string, 0, len(issues)+2)
@@ -163,7 +163,7 @@ func (sn *DdNegotiationSpec) FormatIssues(issues []string) string {
 
 func (sn *DdNegotiationSpec) FormatIssuesForUser(issues []string) string {
 	if len(issues) == 0 {
-		return pCommon.BlankString
+		return ""
 	}
 
 	lines := make([]string, 0, len(issues)+1)
@@ -181,11 +181,11 @@ func (sn *DdNegotiationSpec) EnsureID(spec myCommon.ISpec, persisted map[string]
 		return spec
 	}
 
-	if strings.TrimSpace(reportSpec.ArchiveNo) != pCommon.BlankString {
+	if strings.TrimSpace(reportSpec.ArchiveNo) != "" {
 		return reportSpec
 	}
 
-	if no := strings.TrimSpace(persisted[SpecFieldArchiveNo]); no != pCommon.BlankString {
+	if no := strings.TrimSpace(persisted[SpecFieldArchiveNo]); no != "" {
 		return reportSpec.WithField(SpecFieldArchiveNo, no)
 	}
 
@@ -198,7 +198,7 @@ func (sn *DdNegotiationSpec) ReadPaths(spec myCommon.ISpec) []string {
 		return nil
 	}
 
-	if strings.TrimSpace(reportSpec.ProjectDir) == pCommon.BlankString {
+	if strings.TrimSpace(reportSpec.ProjectDir) == "" {
 		return nil
 	}
 

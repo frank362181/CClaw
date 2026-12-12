@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	hCommon "my.favorite/cclawservice/harness/common"
+	chatCommon "my.favorite/cclawservice/runtime/common"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -63,7 +64,7 @@ func OutlineToolNames(fm hCommon.SkillFrontMatter) map[string]struct{} {
 func ValidateNPAOutline(sopSteps []hCommon.SkillSOPStep, tools map[string]struct{}) []OutlineValidationIssue {
 	issues := make([]OutlineValidationIssue, 0, 4)
 	if len(sopSteps) == 0 {
-		return []OutlineValidationIssue{{Rule: RuleNoLLMStep, Message: "SOP outline is nil"}}
+		return []OutlineValidationIssue{{Rule: chatCommon.RuleNoLLMStep, Message: "SOP outline is nil"}}
 	}
 
 	// 第一遍:基础字段 + 产物索引
@@ -77,15 +78,15 @@ func ValidateNPAOutline(sopSteps []hCommon.SkillSOPStep, tools map[string]struct
 
 		// L1
 		if stepID == pCommon.BlankString {
-			issues = append(issues, OutlineValidationIssue{Rule: RuleDupID, Message: "id can not be nil or empty"})
+			issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleDupID, Message: "id can not be nil or empty"})
 		} else if _, dup := indexById[stepID]; dup {
-			issues = append(issues, OutlineValidationIssue{Rule: RuleDupID, StepID: stepID, Message: "id can not be duplicate"})
+			issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleDupID, StepID: stepID, Message: "id can not be duplicate"})
 		} else {
 			indexById[stepID] = idx
 		}
 
 		if kind != hCommon.SOPStepKindTool && kind != hCommon.SOPStepKindLLM && kind != hCommon.SOPStepKindCheck {
-			issues = append(issues, OutlineValidationIssue{Rule: RuleDupID, StepID: stepID, Message: fmt.Sprintf("kind illegal:%q(only tool/llm/check)", step.Kind)})
+			issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleDupID, StepID: stepID, Message: fmt.Sprintf("kind illegal:%q(only tool/llm/check)", step.Kind)})
 		}
 
 		if kind == hCommon.SOPStepKindLLM {
@@ -96,25 +97,25 @@ func ValidateNPAOutline(sopSteps []hCommon.SkillSOPStep, tools map[string]struct
 		if kind == hCommon.SOPStepKindTool {
 			toolName := strings.TrimSpace(step.Tool)
 			if toolName == pCommon.BlankString {
-				issues = append(issues, OutlineValidationIssue{Rule: RuleMissingField, StepID: stepID, Message: "kind=tool,tool name must not be empty"})
+				issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleMissingField, StepID: stepID, Message: "kind=tool,tool name must not be empty"})
 			} else if _, ok := tools[toolName]; !ok {
-				issues = append(issues, OutlineValidationIssue{Rule: RuleUnknownTool, StepID: stepID, Message: fmt.Sprintf("tool %s not registry", toolName)})
+				issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleUnknownTool, StepID: stepID, Message: fmt.Sprintf("tool %s not registry", toolName)})
 			}
 
 			// L4
 			if strings.TrimSpace(step.Produces) == pCommon.BlankString {
-				issues = append(issues, OutlineValidationIssue{Rule: RuleMissingField, StepID: stepID, Message: "produces must not be empty"})
+				issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleMissingField, StepID: stepID, Message: "produces must not be empty"})
 			}
 		}
 
 		// L4
 		if kind == hCommon.SOPStepKindCheck && len(step.Checks) == 0 {
-			issues = append(issues, OutlineValidationIssue{Rule: RuleMissingField, StepID: stepID, Message: "checks must not be empty"})
+			issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleMissingField, StepID: stepID, Message: "checks must not be empty"})
 		}
 
 		// L7
 		if len(step.Sections) > 0 && (step.Contract == nil || !step.Contract.ForbidInvent) {
-			issues = append(issues, OutlineValidationIssue{Rule: RuleContractAbsent, StepID: stepID,
+			issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleContractAbsent, StepID: stepID,
 				Message: fmt.Sprintf("The chapter-based expansion must declare \"contract.forbid-invent=true\"")})
 		}
 
@@ -123,7 +124,7 @@ func ValidateNPAOutline(sopSteps []hCommon.SkillSOPStep, tools map[string]struct
 			lower := strings.ToLower(key)
 			if strings.Contains(lower, "review") || strings.Contains(lower, "verify-agent") ||
 				strings.Contains(lower, "verify_agent") {
-				issues = append(issues, OutlineValidationIssue{Rule: RuleReviewerField, StepID: stepID,
+				issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleReviewerField, StepID: stepID,
 					Message: fmt.Sprintf("args cannot dispatch reviewer %s", key)})
 			}
 		}
@@ -135,7 +136,7 @@ func ValidateNPAOutline(sopSteps []hCommon.SkillSOPStep, tools map[string]struct
 
 	// L5
 	if !hasLlm {
-		issues = append(issues, OutlineValidationIssue{Rule: RuleNoLLMStep, Message: "must have a llm at least"})
+		issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleNoLLMStep, Message: "must have a llm at least"})
 	}
 
 	//第二遍L2 依赖 + L6终端产物
@@ -167,7 +168,7 @@ func ValidateNPAOutline(sopSteps []hCommon.SkillSOPStep, tools map[string]struct
 			}
 
 			if !declaredBefore {
-				issues = append(issues, OutlineValidationIssue{Rule: RuleDanglingNeed, StepID: stepId,
+				issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleDanglingNeed, StepID: stepId,
 					Message: fmt.Sprintf("referred the outcomes not declared before %s", need)})
 			}
 		}
@@ -183,7 +184,7 @@ func ValidateNPAOutline(sopSteps []hCommon.SkillSOPStep, tools map[string]struct
 		}
 	}
 	if !hasTerminalArtifact {
-		issues = append(issues, OutlineValidationIssue{Rule: RuleNoDeliverable, Message: "no terminal artifact found"})
+		issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleNoDeliverable, Message: "no terminal artifact found"})
 	}
 
 	sort.Slice(issues, func(i, j int) bool {

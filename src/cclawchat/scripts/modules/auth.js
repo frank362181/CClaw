@@ -7,8 +7,8 @@
 import { API } from './api.js';
 import { State } from './state.js';
 import { LoginPage } from './login.js';
-import { ChatPage } from './chat.js';
-import { HomePage } from './home.js?v=20261210f';
+import { ChatPage } from './chat.js?v=20261210g';
+import { HomePage } from './home.js?v=20261210g';
 import { StreamEngine } from './stream.js';
 import { isReauthCode, LOGIN } from './codes.js';
 

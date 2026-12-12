@@ -97,8 +97,13 @@ const (
 	LlmCategoryRateLimit LlmErrorCategory = "rate_limit"
 	// LlmCategoryServer 上游服务端故障(5xx/过载,可稍后重试)
 	LlmCategoryServer LlmErrorCategory = "server"
+
+	// LlmCategoryBudgetExhausted 表示被思考token吃满、正文为空
+	LlmCategoryBudgetExhausted LlmErrorCategory = "budget_exhausted"
+
 	// LlmCategoryContentFilter 输入/输出被内容安全策略拦截
 	LlmCategoryContentFilter LlmErrorCategory = "content_filter"
+
 	// LlmCategoryUnknown 无法归类
 	LlmCategoryUnknown LlmErrorCategory = "unknown"
 )

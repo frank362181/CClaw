@@ -2,14 +2,18 @@ package npa
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"my.favorite/cclawservice/biz/common"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -37,8 +41,86 @@ func GenerateDocumentNo(projectDir string, prefix string) string {
 		}
 	}
 
-	return fmt.Sprintf("%s-%s-%d", prefix, datePart, pCommon.GetDatetimeUtilityInstance().GetNow().UnixNano())
+	return fmt.Sprintf("%s-%s-%d", prefix, datePart, time.Now().UnixNano())
 }
+
+func GetNPARoleStringPrompt(role string) string {
+	promptString := "你是公司的个贷不良资产首席分析师。"
+	switch strings.ToLower(role) {
+	case "evaluator":
+		promptString = "你是报告质控评审专家，负责判定报告是否可交付。"
+	case "analyst":
+		promptString = "你是公司的个贷不良资产首席分析师。"
+	}
+
+	promptString = promptString + "\n" + "要求：全部使用简体中文；结论必须有材料支撑；不要输出与本次任务无关的内容；" +
+		"不要编造材料中不存在的当事人、编号、金额与日期。"
+
+	return promptString
+}
+
+func GetSectionTitle(section string) string {
+	key := strings.ToLower(strings.TrimSpace(section))
+	if key == "" {
+		return ""
+	}
+
+	if title, ok := sectionHeading[key]; ok {
+		return title
+	}
+
+	return strings.TrimSpace(section)
+}
+
+func GetHeadingTitle(section string) string {
+	title := GetSectionTitle(section)
+	if title == "" {
+		return ""
+	}
+
+	return "## " + title
+}
+
+// StripLeadingString 剥掉正文开头属于"本段标题"的 `#`/`##` 行。
+// 只处理开头连续的标题行与空行；遇到第一行业务正文立即停止，
+// `###` 及更深层级（（一）/1. 等正文小节）一律保留
+func StripLeadingString(text, section string, maxStrip int) string {
+	if strings.TrimSpace(section) == "" || strings.TrimSpace(text) == "" {
+		return text
+	}
+
+	if maxStrip <= 0 {
+		maxStrip = 2
+	}
+
+	lines := strings.Split(text, "\n")
+	cut, stripped := 0, 0
+	for cut < len(lines) && stripped < maxStrip {
+		line := strings.TrimSpace(lines[cut])
+		if line == "" {
+			cut++ // 允许标题前的空行
+			continue
+		}
+		if !isSectionHeadingLine(line, section) {
+			break
+		}
+		cut++
+		stripped++
+	}
+
+	if stripped == 0 {
+		return text
+	}
+
+	return strings.TrimSpace(strings.Join(lines[cut:], "\n"))
+}
+
+// GetSectionOutputBudgetTokens 每个章节的预算输出token,若未配置则 为 0
+func GetSectionOutputBudgetTokens(section string) int {
+	return sectionOutputTBudgetTokens[strings.ToLower(section)]
+}
+
+// ============================= private constants & types ============================
 
 const documentNoRandLen = 6
 const documentNoAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -46,7 +128,7 @@ const documentNoAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 func randomSuffix() string {
 	buf := make([]byte, documentNoRandLen)
 	if _, err := rand.Read(buf); err != nil {
-		fmt.Printf("%06d", pCommon.GetDatetimeUtilityInstance().GetNow().UnixNano()%1000000)
+		fmt.Printf("%06d", time.Now().UnixNano()%1000000)
 	}
 
 	out := make([]byte, documentNoRandLen)
@@ -55,4 +137,273 @@ func randomSuffix() string {
 	}
 
 	return string(out)
+}
+
+func intField(fields map[string]string, key string) (int, bool) {
+	text, ok := fields[key]
+	if !ok {
+		return 0, false
+	}
+
+	value, err := strconv.Atoi(strings.TrimSpace(text))
+	if err != nil {
+		return 0, false
+	}
+
+	return value, true
+}
+
+func boolField(fields map[string]string, key string) bool {
+	return strings.EqualFold(strings.TrimSpace(fields[key]), "true")
+}
+
+// 这里单独定义,避免对platformutility的引用
+func parseJSONFields(text string) map[string]string {
+	fields := make(map[string]string, 32)
+	var payload interface{}
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		return fields
+	}
+	var walk func(prefix string, v interface{})
+	walk = func(prefix string, v interface{}) {
+		switch typed := v.(type) {
+		case map[string]interface{}:
+			for k, child := range typed {
+				key := k
+				if prefix != "" {
+					key = prefix + "." + k
+				}
+				walk(key, child)
+			}
+		case float64:
+			fields[prefix] = strconv.FormatInt(int64(typed), 10)
+		case string:
+			fields[prefix] = typed
+		}
+	}
+	walk("", payload)
+	return fields
+}
+
+func checkSectionComplete(draft string) VerifyFinding {
+	missing := make([]string, 0, len(sectionTitles))
+	for _, title := range sectionTitles {
+		if !strings.Contains(draft, title) {
+			missing = append(missing, title)
+		}
+	}
+	if len(missing) > 0 {
+		return VerifyFinding{Code: "section_complete", Detail: "缺章节：" + strings.Join(missing, "、"), Fail: true}
+	}
+	if len([]rune(draft)) < 1200 {
+		return VerifyFinding{Code: "section_complete", Detail: "正文过短（" + strconv.Itoa(len([]rune(draft))) + " 字），疑似未成稿", Fail: true}
+	}
+	return VerifyFinding{Code: "section_complete", Detail: "7 个章节齐全", Passed: true}
+}
+
+func checkCitations(draft string) VerifyFinding {
+	citations := citationPattern.FindAllString(draft, -1)
+	if len(citations) < 5 {
+		return VerifyFinding{
+			Code:   "citation_exist",
+			Detail: "引用标记仅 " + strconv.Itoa(len(citations)) + " 处，少于 5 处",
+			Fail:   true,
+		}
+	}
+
+	noPage := 0
+	for _, citation := range citations {
+		if !citePagePattern.MatchString(citation) {
+			noPage++
+		}
+	}
+
+	if float64(noPage)/float64(len(citations)) > 0.1 {
+		return VerifyFinding{
+			Code:   "citation_exist",
+			Detail: fmt.Sprintf("引用 %d 处，其中 %d 处缺页码（如「p页码待补充」），无法核验", len(citations), noPage),
+		}
+	}
+	return VerifyFinding{
+		Code:   "citations_exist",
+		Detail: fmt.Sprintf("引用 %d 处，均带有页码", len(citations)),
+		Passed: true}
+}
+
+func checkNumbersTraceable(draft, corpus string) VerifyFinding {
+	if strings.TrimSpace(draft) == "" {
+		return VerifyFinding{Code: "numbers_traceable", Detail: "报告为空", Fail: true}
+	}
+	corpus = strings.ReplaceAll(corpus, ",", "")
+	numbers := numberPattern.FindAllString(draft, -1)
+	if len(numbers) == 0 {
+		return VerifyFinding{Code: "numbers_traceable", Detail: "报告中未出现可核对数字", Passed: true}
+	}
+
+	hit := 0
+	for _, n := range numbers {
+		if strings.Contains(corpus, strings.ReplaceAll(n, ",", "")) {
+			hit++
+		}
+	}
+
+	rate := float64(hit) / float64(len(numbers))
+	if rate < 0.9 {
+		return VerifyFinding{
+			Code:   "numbers_traceable",
+			Detail: "可追溯比例 " + strconv.FormatFloat(rate*100, 'f', 1, 64) + "%（" + strconv.Itoa(hit) + "/" + strconv.Itoa(len(numbers)) + "），低于 90%",
+			Fail:   true,
+		}
+	}
+	return VerifyFinding{Code: "numbers_traceable", Detail: "可追溯比例 " + strconv.FormatFloat(rate*100, 'f', 1, 64) + "%", Passed: true}
+}
+
+func checkNoInvention(draft, corpus string) VerifyFinding {
+	ids := idCardPattern.FindAllString(draft, -1)
+	if len(ids) == 0 {
+		return VerifyFinding{Code: "no_invention", Detail: "未出现身份证号", Passed: true}
+	}
+
+	unknown := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !strings.Contains(corpus, id) {
+			unknown = append(unknown, id)
+		}
+	}
+	if len(unknown) > 0 {
+		return VerifyFinding{Code: "no_invention", Detail: "报告中出现材料里没有的身份证号：" + strings.Join(unknown, "、"), Fail: true}
+	}
+	return VerifyFinding{Code: "no_invention", Detail: "身份证号均可在材料中找到", Passed: true}
+}
+
+func checkMaterialsConsistent(req VerifyRequest) VerifyFinding {
+	fields := parseJSONFields(req.MetricsJson)
+	if len(fields) == 0 {
+		fields = parseJSONFields(req.MetricsText)
+	}
+
+	// 材料份数在 npa_extract_metrics 产物里的真实字段名：
+	//   summary.documents_unique（去重后的实际抽取份数）
+	//   summary.materials_declared（材料清单声明的份数）
+	//   summary.files（历史字段，仅作兜底）
+	files := 0
+	for _, key := range []string{"summary.documents_unique", "summary.materials_declared", "summary.files"} {
+		if value, ok := intField(fields, key); ok && value > 0 {
+			files = value
+			break
+		}
+	}
+
+	if files <= 0 {
+		return VerifyFinding{
+			Code:   "materials_consistent",
+			Detail: "指标产物未提供材料份数（documents_unique/materials_declared），无法对账",
+			Fail:   false,
+		}
+	}
+
+	// 指标侧自身对账结论（materials_check.match）也一并采信
+	if match, ok := fields["summary.materials_check.match"]; ok && strings.EqualFold(match, "false") {
+		return VerifyFinding{
+			Code:   "materials_consistent",
+			Detail: "指标抽取阶段已判定材料份数不一致（materials_check.match=false），请先修复 ingest/extract",
+			Fail:   true,
+		}
+	}
+
+	if m := materialLine.FindStringSubmatch(req.Draft); len(m) == 2 {
+		if claimed, err := strconv.Atoi(m[1]); err == nil && claimed != files {
+			return VerifyFinding{
+				Code:   "materials_consistent",
+				Detail: "报告称 " + strconv.Itoa(claimed) + " 份材料，指标产物为 " + strconv.Itoa(files) + " 份",
+				Fail:   true,
+			}
+		}
+	}
+
+	return VerifyFinding{Code: "materials_consistent", Detail: "材料份数一致：" + strconv.Itoa(files) + " 份", Passed: true}
+}
+
+func isSectionHeadingLine(line, section string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+
+	level := 0
+	for level < len(trimmed) && trimmed[level] == '#' {
+		level++
+	}
+
+	if level == 0 || level > 2 {
+		return false
+	}
+
+	rest := common.NormalizeHeadingText(trimmed[level:])
+	if rest == "" {
+		return false
+	}
+
+	for _, alias := range sectionHeadingAliases(section) {
+		if alias == "" {
+			continue
+		}
+		if rest == alias || strings.Contains(rest, alias) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// sectionHeadingAliases 章节的可识别标题候选（已归一化）
+func sectionHeadingAliases(section string) []string {
+	key := strings.ToLower(strings.TrimSpace(section))
+	if key == "" {
+		return nil
+	}
+
+	aliases := []string{common.NormalizeHeadingText(key)}
+	title, ok := sectionHeading[key]
+	if !ok {
+		return aliases
+	}
+
+	full := common.NormalizeHeadingText(title) // 基本信息
+	aliases = append(aliases, full)
+
+	trimmed := strings.TrimLeftFunc(full, func(r rune) bool {
+		return unicode.IsDigit(r) || strings.ContainsRune("一二三四五六七八九十", r)
+	})
+
+	if trimmed != "" && trimmed != full {
+		aliases = append(aliases, full)
+	}
+
+	return aliases
+}
+
+// materialText 取单个产物的正文:text 直接用 context；file读取文件(JSON 递归抽取 content/text)
+func materialText(artifact common.Artifact, limit int) string {
+	raw := strings.TrimSpace(artifact.Context)
+	if raw == "" && artifact.AbsolutePath != "" {
+		data, err := os.ReadFile(artifact.AbsolutePath)
+		if err == nil {
+			if strings.EqualFold(filepath.Ext(artifact.AbsolutePath), ".json") {
+				raw = pCommon.FlattenJSONEx(data)
+			} else {
+				raw = string(data)
+			}
+		}
+	}
+
+	if limit > 0 && len([]rune(raw)) > limit {
+		raw = pCommon.TruncateRunes(raw, limit, common.TruncatedMarker)
+	}
+
+	if len([]rune(raw)) > defaultSopLLMFileCapacity {
+		raw = pCommon.TruncateRunes(raw, defaultSopLLMFileCapacity, common.TruncatedMarker)
+	}
+
+	return raw
 }

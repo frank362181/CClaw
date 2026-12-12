@@ -97,13 +97,15 @@ tools:
           description: 文件名(自动只取 basename 防穿越)，如 10罗勇兴_个贷不良资产分析报告_2026-09-07.md
         content:
           type: string
-          description: 文件内容(UTF-8)。注意 stdin 约 64KB 上限，超长分多次保存或用 .md 分卷
+          description: 文件内容(UTF-8)。仅用于短内容；报告正文请用 content_file（正文当参数会撞上执行器参数体积上限）
+        content_file:
+          type: string
+          description: 正文文件路径(UTF-8)。优先于 content；计划执行时传 ${draft.path}，报告再长也不会因参数超限失败
         dir:
           type: string
           description: 相对 workspace 根的子目录（缺省=reports/）。建议用每案产物子目录，如 “10罗勇兴/reports”
       required:
         - filename
-        - content
 
 # 声明式 SOP:由服务端展开成计划再执行(见 document/multi-agent协作实现方案.md)。
 #   - tool 必须是上面 tools[] 里已注册的名字;
@@ -118,16 +120,7 @@ sop-out-lines:
     gate: materials_manifest
     # path 是 npa_ingest 的 required 参数(tool_spec.go 会拦),
     # 由协商阶段确定的材料目录渲染而来
-    args: { path: "${spec.project_dir}", recursive: true, emit_stdout: false }
-    max_tries: 2
-
-  - id: ingest_ocr
-    kind: tool
-    tool: npa_ingest
-    when: gate_failed(materials_manifest)
-    produces: parsed_context
-    args: { ocr: true, path: "${parsed_context.ocr_dirs}" }
-    gate: materials_manifest
+    args: { path: "${spec.project_dir}", recursive: true, emit_stdout: false,ocr: true}
     max_tries: 2
 
   - id: extract
@@ -155,14 +148,15 @@ sop-out-lines:
     produces: report_path
     args:
       filename: "${spec.archive_no}_个贷不良资产分析报告_${spec.today}.md"
-      dir: "${spec.archive_no}/reports"
-      content: "${draft.text}"
+      dir: "${spec.project_dir}/reports"
+      content_file: "${draft.path}"
     max_tries: 2
 
   - id: verify
     kind: check
     needs: [draft, extracted_metrics, parsed_context]
     produces: verify_report
+    on_fail: warn
     checks: [no_invention, numbers_traceable, derived_recompute, section_complete, citations_exist, materials_consistent]
 
   - id: evaluate

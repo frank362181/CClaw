@@ -6,7 +6,10 @@ import (
 )
 
 // 单字段保留的上限长度:超长字段进registry没有意义,还会撑爆日志
-const maxFieldLength = 512
+const (
+	maxFieldLength            = 512
+	defaultSopLLMFileCapacity = 12000 // 单个材料文件上限 (rune)
+)
 
 const (
 	SpecFieldProjectDir = "project_dir" // 材料目录
@@ -28,6 +31,40 @@ const (
 		"   一个都没有就追问准确姓名或要绝对路径。\n"
 )
 
+const (
+	HeadingTitleBasic      = "basic_info"
+	HeadingTitleContracts  = "contracts"
+	HeadingTitleCollateral = "collateral"
+	HeadingTitleLitigation = "litigation"
+	HeadingTitleValuation  = "valuation"
+	HeadingTitleRisk       = "risk"
+	HeadingTitleConclusion = "conclusion"
+)
+
+var (
+	// SectionHeading 报告章节
+	sectionHeading = map[string]string{
+		HeadingTitleBasic:      "一、基本信息",
+		HeadingTitleContracts:  "二、合同信息",
+		HeadingTitleCollateral: "三、抵质押物",
+		HeadingTitleLitigation: "四、诉讼与执行",
+		HeadingTitleValuation:  "五、估值与回收",
+		HeadingTitleRisk:       "六、风险提示",
+		HeadingTitleConclusion: "七、结论与建议",
+	}
+
+	// 每个章节的输出预算
+	sectionOutputTBudgetTokens = map[string]int{
+		HeadingTitleBasic:      24576,
+		HeadingTitleContracts:  20480,
+		HeadingTitleCollateral: 16384,
+		HeadingTitleLitigation: 24576,
+		HeadingTitleValuation:  16384,
+		HeadingTitleRisk:       16384,
+		HeadingTitleConclusion: 12288,
+	}
+)
+
 // ToolArtifact 抽取出的产物不应包含SOP,避免cycle import
 type ToolArtifact struct {
 	Name   string
@@ -43,7 +80,14 @@ type artifactSpec struct {
 	RefKeys []string //依次尝试,取第一个非空
 }
 
-var archiveNoPattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9\-_]{2,31}$`)
+var (
+	archiveNoPattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9\-_]{2,31}$`)
+
+	// citationPattern 真正的引用标记：[来源:…] / （来源:…）
+	citationPattern = regexp.MustCompile(`\[来源[:：][^\]]{2,90}\]|（来源[:：][^）]{2,80}）`)
+	// citePagePattern 引用里是否带页码：p3 / p3-4 / p3、p5
+	citePagePattern = regexp.MustCompile(`p\s*\d`)
+)
 
 // DefaultOCRModes OCR的默认模式
 var DefaultOCRModes = []string{"auto", "on", "off"}

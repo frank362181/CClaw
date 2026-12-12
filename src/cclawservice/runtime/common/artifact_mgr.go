@@ -6,14 +6,16 @@
 *	拼错一次就会整轮失败且难以定位
 **/
 
-package plan_mode
+package common
 
 import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 
+	bizCommon "my.favorite/cclawservice/biz/common"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/common/hash"
 )
@@ -22,8 +24,8 @@ var artifactAbsolutePathPattern = regexp.MustCompile(`\$\{([a-zA-Z0-9_#\-]+)\.([
 
 // IArtifactMgr 从产物名 -> 产物(parsable)
 type IArtifactMgr interface {
-	Put(a Artifact)
-	Get(name string) (Artifact, bool)
+	Put(a bizCommon.Artifact)
+	Get(name string) (bizCommon.Artifact, bool)
 	RenderArg(template string) (string, error)
 	RenderArgs(args map[string]string) (map[string]string, error)
 }
@@ -32,17 +34,17 @@ type IArtifactMgr interface {
 type ArtifactMgr struct {
 	lock sync.RWMutex
 
-	byName map[string]Artifact
+	byName map[string]bizCommon.Artifact
 }
 
 func NewArtifactMgr() *ArtifactMgr {
 	return &ArtifactMgr{
-		byName: make(map[string]Artifact, 8),
+		byName: make(map[string]bizCommon.Artifact, 8),
 	}
 }
 
 // Put 注册产物
-func (r *ArtifactMgr) Put(a Artifact) {
+func (r *ArtifactMgr) Put(a bizCommon.Artifact) {
 	if a.Name == pCommon.BlankString {
 		return
 	}
@@ -60,7 +62,7 @@ func (r *ArtifactMgr) Put(a Artifact) {
 	r.byName[a.Name] = a
 }
 
-func (r *ArtifactMgr) Get(name string) (Artifact, bool) {
+func (r *ArtifactMgr) Get(name string) (bizCommon.Artifact, bool) {
 	r.lock.RLock()
 	defer r.lock.RUnlock()
 
@@ -105,6 +107,10 @@ func (r *ArtifactMgr) RenderArg(template string) (string, error) {
 			return artifact.AbsolutePath
 		case "path", "ref":
 			if artifact.AbsolutePath == pCommon.BlankString {
+				if value, hit := artifact.Fields[field]; hit && strings.TrimSpace(value) != pCommon.BlankString {
+					return value
+				}
+
 				resolveErr = fmt.Errorf("artifact resolve:ref %s of artifact %s is nil", field, name)
 				return s
 			}

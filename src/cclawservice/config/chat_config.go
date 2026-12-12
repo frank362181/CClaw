@@ -116,7 +116,7 @@ func LoadChatConfig(helper *pConfig.ConfigurationHelper) (ChatConfig, error) {
 	c.Negotiation.ArgTimeout, _ = helper.GetIntValueDefault("negotiation", "argTimeout", 20)
 	c.Negotiation.RequireApproval, _ = helper.GetBoolValueDefault("negotiation", "requireApproval", false)
 	c.Negotiation.ApprovalPendingAbandonTimeout, _ = helper.GetIntValueDefault("negotiation", "approvalPendingAbandonTimeout", 60)
-	c.Negotiation.ApprovalTimeout, _ = helper.GetIntValueDefault("negotiation", "approvalTimeout", 120)
+	c.Negotiation.ApprovalTimeout, _ = helper.GetIntValueDefault("negotiation", "approvalTimeout", 300)
 	c.Negotiation.Model, _ = helper.GetStringValueDefault("negotiation", "model", "")
 	c.Negotiation.ProjectDir, _ = helper.GetStringValueDefault("negotiation", "projectDir", "")
 

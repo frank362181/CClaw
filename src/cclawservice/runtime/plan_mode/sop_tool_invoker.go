@@ -2,7 +2,7 @@
 * sop 事件调用
 **/
 
-package runtime
+package plan_mode
 
 import (
 	"context"
@@ -14,7 +14,6 @@ import (
 	"my.favorite/cclawservice/common/llmproto"
 	"my.favorite/cclawservice/harness/toolexecutor"
 	chatCommon "my.favorite/cclawservice/runtime/common"
-	"my.favorite/cclawservice/runtime/plan_mode"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -31,7 +30,7 @@ type SopTurnToolInvoker struct {
 	seq          atomic.Int64
 }
 
-var _ plan_mode.ISopToolInvoker = (*SopTurnToolInvoker)(nil)
+var _ chatCommon.ISopToolInvoker = (*SopTurnToolInvoker)(nil)
 
 func NewSOPTurnToolInvoker(root *chatCommon.TurnState, sink cCommon.ISink, rules toolexecutor.ToolConfigRules) *SopTurnToolInvoker {
 	if sink == nil {
@@ -66,8 +65,30 @@ func (v *SopTurnToolInvoker) InvokeRaw(ctx context.Context, negID, sessionId, to
 		return pCommon.BlankString, fmt.Errorf("tool invoker: no outcomes: %v", outcomes)
 	}
 
+	// 补发执行路径:补充只发 running,done/error原本只有普通工具(tool_looper)
+	for _, outcome := range outcomes {
+		phase := cCommon.ChatToolEventDone
+		detail := pCommon.BlankString
+		if outcome.Failed() {
+			phase = cCommon.ChatToolEventError
+			detail = pCommon.TruncateRunes(strings.TrimSpace(outcome.Full), planToolInvokerErrorDetailMaxRunes, cCommon.TruncatedMarker)
+		}
+
+		v.sink.OnTool(cCommon.ToolEvent{
+			Phase:  phase,
+			Seq:    outcome.Seq,
+			Name:   outcome.Name,
+			Detail: detail,
+		})
+	}
+
 	if outcomes[0].Failed() {
-		return pCommon.BlankString, truncateFailure(outcomes[0])
+		err := truncateFailure(outcomes[0])
+		if err != nil && strings.Contains(err.Error(), "output exceeds") {
+			err = fmt.Errorf("%w（脚本输出了完整 JSON；请在 SKILL.md 该步 args 里加 emit_stdout:false，"+
+				"或让脚本只回执落盘路径与概要）", err)
+		}
+		return pCommon.BlankString, err
 	}
 
 	if strings.TrimSpace(outcomes[0].Full) == pCommon.BlankString {

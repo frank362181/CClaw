@@ -23,13 +23,20 @@ import (
 	"github.com/gin-gonic/gin"
 	cCommon "my.favorite/cclawservice/common"
 	myException "my.favorite/cclawservice/exception"
-	hCommon "my.favorite/cclawservice/harness/common"
 	"my.favorite/cclawservice/harness/observatory"
 	"my.favorite/platformutility/apperr"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/concurrency"
 	"my.favorite/platformutility/logging"
 	"my.favorite/platformutility/webbase/middleware/basic"
+)
+
+const (
+	SSEStreamHeartbeatSecs         = 15 // SSE 空闲心跳间隔(秒)
+	SSEStreamHeartbeatDrainTimeout = 5  // SSE 空闲routine退出的最大时间
+
+	SSEChatThinkingLimitTimeout = 90  // 只是思考无正文内容的最大超时时间,防止UI被卡死
+	SSEToolCallingLimitTimeout  = 300 // 工具执行硬性兜底停止时间:工具卡死/上游静默
 )
 
 // SSEPresenter 一次流式聊天协议的适配层
@@ -263,12 +270,12 @@ func (p *SSEPresenter) Close() {
 		}
 
 		p.sseHeartbeatScope.Cancel() // 取消任务
-		drainCtx, cancel := context.WithTimeout(context.Background(), time.Duration(hCommon.SSEStreamHeartbeatDrainTimeout)*time.Second)
+		drainCtx, cancel := context.WithTimeout(context.Background(), time.Duration(SSEStreamHeartbeatDrainTimeout)*time.Second)
 		defer cancel()
 
 		if err := p.sseHeartbeatScope.Wait(drainCtx); err != nil {
 			logging.LogWarnF("sse presenter: keepalive of turn %s not drained within %s:%s",
-				p.chatTurnID, hCommon.SSEStreamHeartbeatDrainTimeout, err.Error())
+				p.chatTurnID, SSEStreamHeartbeatDrainTimeout, err.Error())
 		}
 	})
 }
@@ -365,7 +372,7 @@ func (p *SSEPresenter) fireInterrupt() {
 // 空闲心跳:长时间无任何事件时发一行保活
 // 避免代理/浏览器因静默而主动断开 SSE
 func (p *SSEPresenter) startHeartbeat() {
-	interval := time.Duration(hCommon.SSEStreamHeartbeatSecs) * time.Second
+	interval := time.Duration(SSEStreamHeartbeatSecs) * time.Second
 	if interval <= 0 {
 		return
 	}
@@ -410,10 +417,9 @@ func (p *SSEPresenter) heartbeatLoop(ctx context.Context, interval time.Duration
 			if !first && !awaitingApproval {
 				stalled := now.Sub(lastProgress)
 
-				stallLimit := time.Duration(hCommon.ChatThinkingLimitTimeout) * time.Second
+				stallLimit := time.Duration(SSEChatThinkingLimitTimeout) * time.Second
 				if runningToolLength > 0 {
-					stallLimit = time.Duration(hCommon.ChatStallLimitTimeout) * time.Second
-
+					stallLimit = time.Duration(SSEToolCallingLimitTimeout) * time.Second
 				}
 
 				if stalled >= stallLimit {

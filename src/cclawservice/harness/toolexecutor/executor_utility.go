@@ -85,7 +85,7 @@ func normalizeToolRoundTiming(t ToolRoundTiming) ToolRoundTiming {
 	scriptTimeout := resolveScriptTimeout()
 
 	if t.RoundTimeout <= 0 {
-		t.RoundTimeout = time.Duration(pCommon.GetEnvIntDefault(EnvToolRoundTimeoutName, DefaultToolRoundTimeout)) * time.Second
+		t.RoundTimeout = time.Duration(pCommon.GetEnvIntDefault(EnvToolRoundTimeout, DefaultToolRoundTimeout)) * time.Second
 	}
 
 	if t.RoundTimeout <= 0 {
@@ -93,7 +93,7 @@ func normalizeToolRoundTiming(t ToolRoundTiming) ToolRoundTiming {
 	}
 
 	if t.WaitTimeout <= 0 {
-		t.WaitTimeout = time.Duration(pCommon.GetEnvIntDefault(EnvToolRoundWaitTimeoutName, DefaultToolWaitTimeout)) * time.Second
+		t.WaitTimeout = time.Duration(pCommon.GetEnvIntDefault(EnvToolRoundWaitTimeout, DefaultToolWaitTimeout)) * time.Second
 	}
 
 	// 1. 工具调用正常收敛不得短于脚本执行的超时时间
@@ -104,7 +104,7 @@ func normalizeToolRoundTiming(t ToolRoundTiming) ToolRoundTiming {
 	}
 
 	// 2.工具轮正常收敛超时不能超过回合超时
-	turnTimeout := time.Duration(pCommon.GetEnvIntDefault(hCommon.ChatRunTimeout, hCommon.AgentRunTimeout)) * time.Second
+	turnTimeout := time.Duration(pCommon.GetEnvIntDefault(hCommon.EnvSimpleChatRunTimeout, hCommon.AgentRunTimeout)) * time.Second
 	if turnTimeout > 0 && t.RoundTimeout > turnTimeout {
 		logging.LogWarnF("tool executor: round timeout %s > turn timeout %s, clamp to turn timeout",
 			t.RoundTimeout, turnTimeout)
@@ -116,7 +116,7 @@ func normalizeToolRoundTiming(t ToolRoundTiming) ToolRoundTiming {
 // resolveScriptTimeout 返回脚本执行超时:优先取环境变量 CCLAW_SCRIPT_TIMEOUT_SEC(秒,>=1),
 // 未设置/非法时回退默认 scriptRunTimeout。用于给 OCR 等长耗时脚本扩容,避免 15s 硬超时。
 func resolveScriptTimeout() time.Duration {
-	if v := pCommon.GetEnvString("CCLAW_SCRIPT_TIMEOUT_SEC"); v != "" {
+	if v := pCommon.GetEnvString(EnvScriptExecutionTimeout); v != "" {
 		if sec, err := strconv.Atoi(v); err == nil && sec > 0 {
 			return time.Duration(sec) * time.Second
 		}
@@ -133,10 +133,12 @@ func normalizeScriptPolicy() ScriptPolicy {
 		scriptPolicy.Timeout = scriptRunTimeout
 	}
 	if scriptPolicy.MaxOutputSize <= 0 {
-		scriptPolicy.MaxOutputSize = scriptMaxOutput
+		scriptPolicy.MaxOutputSize = scriptMaxOutputSize
 	}
-	if scriptPolicy.MaxInputJSONSize <= 0 {
-		scriptPolicy.MaxInputJSONSize = scriptMaxInputJSON
+	maxInputParamSize := pCommon.GetEnvIntDefault(EnvScriptMaxInputParamSize, scriptMaxInputParamSize)
+	scriptPolicy.MaxInputParamSize = maxInputParamSize
+	if scriptPolicy.MaxInputParamSize <= 0 {
+		scriptPolicy.MaxInputParamSize = scriptMaxInputParamSize
 	}
 
 	return scriptPolicy

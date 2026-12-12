@@ -19,7 +19,6 @@ import (
 
 	hCommon "my.favorite/cclawservice/harness/common"
 	pCommon "my.favorite/platformutility/common"
-	"my.favorite/platformutility/logging"
 )
 
 type SpecSchema struct {
@@ -37,7 +36,7 @@ func NormalizeReportSpec(spec ReportSpec, fm hCommon.SkillFrontMatter) ReportSpe
 	}
 
 	skillSchema := parseSpecSchema(fm.Schema)
-	if normalizedSpec.ReportKind == pCommon.BlankString {
+	if normalizedSpec.ReportKind == "" {
 		if len(skillSchema.ReportKind) > 0 {
 			normalizedSpec.ReportKind = skillSchema.ReportKind[0]
 		} else {
@@ -45,7 +44,7 @@ func NormalizeReportSpec(spec ReportSpec, fm hCommon.SkillFrontMatter) ReportSpe
 		}
 	}
 
-	if normalizedSpec.OCR == pCommon.BlankString {
+	if normalizedSpec.OCR == "" {
 		normalizedSpec.OCR = DefaultOCRMode
 	}
 
@@ -123,7 +122,6 @@ func specSchemaBlocks(raw any) map[string]any {
 		}
 		return blocks
 	default:
-		logging.LogWarnF("npa: unsupported type %T, ignored", raw)
 		return nil
 	}
 }
@@ -171,7 +169,7 @@ func specSchemaBool(raw any) bool {
 
 func validateProjectDir(dir string, skillSchema SpecSchema) []SpecIssue {
 	//-----机制校验:与业务无关
-	if dir == pCommon.BlankString {
+	if dir == "" {
 		return []SpecIssue{{Field: SpecFieldProjectDir, Detail: "未提供材料目录"}}
 	}
 

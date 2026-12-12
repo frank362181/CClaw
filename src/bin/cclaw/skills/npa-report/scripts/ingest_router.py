@@ -724,12 +724,40 @@ def _module_ok(name):
     return _OCR_AVAILABLE_CACHE[name]
 
 
+_BOOL_TRUE = ("true", "1", "yes", "on", "y", "t")
+_BOOL_FALSE = ("false", "0", "no", "off", "n", "f", "")
+
+
+def _as_bool(value, default=False):
+    """严格布尔解析。
+
+    背景（重要）：CClaw 的 SOP 计划执行器把 YAML 标量统一转成**字符串**下发
+    （SOPStepArgs 是 map[string]string，bool 经 strconv.FormatBool 变成 "false"）。
+    因此 `bool(opts.get("emit_stdout"))` 对字符串 "false" 会得到 True，
+    曾导致 emit_stdout=false 失效、stdout 输出全量 JSON 撞脚本执行器 256KB 上限，
+    整步 ingest 失败、后续 12 步全部 blocked。
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+
+    text = str(value).strip().lower()
+    if text in _BOOL_TRUE:
+        return True
+    if text in _BOOL_FALSE:
+        return False
+    return default
+
+
 def _ocr_requested(opts):
-    """是否启用 OCR：默认关闭；仅显式 ocr=true/"true"/"1"/"yes"/"on" 时开启。"""
-    v = opts.get("ocr", False)
-    if isinstance(v, bool):
-        return v
-    return str(v).strip().lower() in ("true", "1", "yes", "on", "auto")
+    """是否启用 OCR：默认关闭；true/"true"/"1"/"yes"/"on"/"auto" 均视为开启。"""
+    value = opts.get("ocr", False)
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return True
+    return _as_bool(value, False)
 
 
 def _tesseract_bin():
@@ -1009,9 +1037,9 @@ def discover_files(root, opts):
     """
     files, skipped, skipped_generated = [], [], []
     ext_allow = [e.lower() for e in (opts.get("extensions") or [])]
-    recursive = bool(opts.get("recursive", True))
-    include_hidden = bool(opts.get("include_hidden", False))
-    include_markdown = bool(opts.get("include_markdown", False))
+    recursive = _as_bool(opts.get("recursive"), True)
+    include_hidden = _as_bool(opts.get("include_hidden"), False)
+    include_markdown = _as_bool(opts.get("include_markdown"), False)
     root_path = Path(root)
 
     for base, dirs, names in os.walk(root):
@@ -1234,7 +1262,7 @@ def run_ingest(opts):
         "input": {
             "path": in_path,
             "is_dir": os.path.isdir(in_path),
-            "recursive": bool(opts.get("recursive", True)),
+            "recursive": _as_bool(opts.get("recursive"), True),
         },
         "processed_at": iso_now(),
         "documents": documents,
@@ -1350,7 +1378,7 @@ def save_run_outputs(payload, opts):
     - result_dir 显式指定时直接用该目录当 run 目录（不再套 runs/，也不做保留清理）；
     - 同轮产物**默认覆盖**（靠 run_id 区分轮次，不再追加 _HHMMSS）。
     """
-    if not bool(opts.get("save_result", True)):
+    if not _as_bool(opts.get("save_result"), True):
         return payload
 
     try:
@@ -1426,7 +1454,7 @@ def save_result_file(payload, opts):
     - 落盘失败不阻断主流程，返回 {"error": ...} 便于调用方感知；
     - 结果 JSON 以 ensure_ascii=False 写入，文件用 indent=2 便于人工/工具阅读。
     """
-    if not bool(opts.get("save_result", True)):
+    if not _as_bool(opts.get("save_result"), True):
         return None
     try:
         dir_arg = str(opts.get("result_dir") or "").strip()
@@ -1436,7 +1464,7 @@ def save_result_file(payload, opts):
         base_name = str(opts.get("result_name") or "").strip() or now.strftime(RESULT_NAME_FMT)
         if not base_name.lower().endswith(".json"):
             base_name += ".json"
-        overwrite = bool(opts.get("overwrite_result", False))
+        overwrite = _as_bool(opts.get("overwrite_result"), False)
         target = _resolve_result_target(result_dir, base_name, now, overwrite)
         text = json.dumps(payload, ensure_ascii=False, indent=2)
         with open(target, "w", encoding="utf-8") as fh:
@@ -1533,7 +1561,7 @@ def main():
     # 产物落盘：<bin>/temp/runs/<run_id>/{parsed_context.json, manifest.json}
     payload = save_run_outputs(payload, opts)
 
-    if not bool(opts.get("emit_stdout", True)):
+    if not _as_bool(opts.get("emit_stdout"), True):
         # 只要文件、不回传超长 JSON：stdout 输出轻量回执（带 run_id / 清单路径，便于对账）
         rf = payload.get("result_file") or {}
         payload = {

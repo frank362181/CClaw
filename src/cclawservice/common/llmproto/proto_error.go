@@ -125,6 +125,16 @@ func GetLlmEmptyResponseError(requestId string) *LlmStatusError {
 	}
 }
 
+func GetLlmBudgetExhaustedError(requestId, finish string) *LlmStatusError {
+	return &LlmStatusError{
+		StatusCode: 0,
+		RequestID:  requestId,
+		Stage:      llmStageResponse,
+		Category:   LlmCategoryBudgetExhausted,
+		raw:        "empty response: budget exhausted (finish=" + finish + ")",
+	}
+}
+
 // GetLlmResponseTransportError 构造同步路径(首字节前)的传输层错误(连接失败/读响应失败)。
 // 归类为 server(瞬时故障),可被上层重试。
 func GetLlmResponseTransportError(err error) *LlmStatusError {

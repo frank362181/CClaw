@@ -143,6 +143,7 @@ export const ChatPage = {
         const container = this.els.messageList;
         const empty = this.els.emptyState;
         this._clearTurns(); // 实时消息渲染时移除历史轮次视图
+        this._stopAllToolTimers(); // 重渲染会重建工具卡片，旧计时器同步失效
 
         if (!conv || !conv.messages || conv.messages.length === 0) {
             container.querySelectorAll('.message').forEach(el => el.remove());
@@ -482,11 +483,14 @@ export const ChatPage = {
         const detailEl = item.querySelector('.tool-detail');
         if (tool.name) nameEl.textContent = tool.name;
 
+        const timerKey = `${msgId}:${tool.seq}`;
+
         if (tool.phase === 'progress') {
             // 工具执行过程输出:逐行追加到 detail(作为执行日志),状态保持"执行中"
             item.classList.remove('pending', 'done', 'error');
             item.classList.add('running');
             statusEl.textContent = '⟳ 执行中…';
+            this._startToolTimer(timerKey, statusEl, '⟳ 执行中…');
             if (tool.detail) {
                 detailEl.textContent = detailEl.textContent
                     ? detailEl.textContent + '\n' + tool.detail
@@ -505,9 +509,63 @@ export const ChatPage = {
         const p = phases[tool.phase] || phases.intent;
         item.className = `tool-item ${p.cls}`;
         statusEl.textContent = p.text;
+
+        // 等待/执行中：启动（或刷新）"已运行 Ns"计时；终态：停表并回到静态文案
+        if (p.cls === 'pending' || p.cls === 'running') {
+            this._startToolTimer(timerKey, statusEl, p.text);
+        } else {
+            this._stopToolTimer(timerKey);
+        }
+
         // done/error:仅在无执行日志累积(detail 为空)时写入结果,避免覆盖 progress 已展示的过程输出
         if (tool.detail && !detailEl.textContent.trim()) detailEl.textContent = tool.detail;
         this.scrollToBottom();
+    },
+
+    /* ========== 工具卡片计时（长步骤可见耗时，避免"看起来卡死"） ==========
+       - key = `${msgId}:${seq}`：同一轮内按 seq 区分不同工具调用；
+       - 只更新已存在的 .tool-status 文本，不触碰任何业务状态；
+       - 节点脱离文档（切换会话/重渲染）时自停，避免无效刷新与内存泄漏。 */
+    _toolTimers: null,
+
+    _startToolTimer(key, statusEl, baseText) {
+        if (!this._toolTimers) this._toolTimers = new Map();
+
+        const existing = this._toolTimers.get(key);
+        if (existing) {
+            // 重渲染后 DOM 节点被替换：刷新引用，保留原始开始时间
+            existing.statusEl = statusEl;
+            existing.baseText = baseText;
+            return;
+        }
+
+        const entry = { statusEl, baseText, startedAt: Date.now(), timer: null };
+        entry.timer = setInterval(() => {
+            if (!entry.statusEl || !entry.statusEl.isConnected) {
+                this._stopToolTimer(key);
+                return;
+            }
+            const sec = Math.floor((Date.now() - entry.startedAt) / 1000);
+            const mmss = sec >= 60
+                ? `${Math.floor(sec / 60)}m${String(sec % 60).padStart(2, '0')}s`
+                : `${sec}s`;
+            entry.statusEl.textContent = `${entry.baseText} ${mmss}`;
+        }, 1000);
+
+        this._toolTimers.set(key, entry);
+    },
+
+    _stopToolTimer(key) {
+        const entry = this._toolTimers?.get(key);
+        if (!entry) return;
+        clearInterval(entry.timer);
+        this._toolTimers.delete(key);
+    },
+
+    _stopAllToolTimers() {
+        if (!this._toolTimers) return;
+        for (const entry of this._toolTimers.values()) clearInterval(entry.timer);
+        this._toolTimers.clear();
     },
 
     // 流式收尾提示(truncated/content_filter/incomplete):在气泡内独立渲染,不覆盖回答内容。
@@ -1077,6 +1135,7 @@ export const ChatPage = {
     reset() {
         this.closeHistory();
         this.setEmptyStateHint();
+        this._stopAllToolTimers();  // 消息清空后计时器必须停掉，否则会刷新已移除的节点
         this._sessions = null;      // 切换登录用户后按新用户重新拉取
         this._sessionsError = '';
         if (this.els.chatTitle) {

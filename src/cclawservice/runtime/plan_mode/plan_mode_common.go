@@ -14,6 +14,7 @@ import (
 	hCommon "my.favorite/cclawservice/harness/common"
 	"my.favorite/cclawservice/harness/toolexecutor"
 	"my.favorite/cclawservice/model/dataobject"
+	chatCommon "my.favorite/cclawservice/runtime/common"
 )
 
 // NegotiationInput 协商的3，4道闸门的输入参数(协商 + spec校验 + 计划展开)
@@ -36,7 +37,7 @@ type NegotiationInput struct {
 	Sink  cCommon.ISink
 	Rules toolexecutor.ToolConfigRules
 
-	SystemToolInvoker ISopToolInvoker
+	SystemToolInvoker chatCommon.ISopToolInvoker
 }
 
 // NegotiationOutput 三态语义:
@@ -92,7 +93,7 @@ type NegotiationRequest struct {
 	Timeout   time.Duration
 
 	// 系统工具执行的入口
-	SystemToolInvoker ISopToolInvoker
+	SystemToolInvoker chatCommon.ISopToolInvoker
 }
 
 // NegotiationResponse 一次协商的结果
@@ -140,11 +141,13 @@ type PlanModeEngineInput struct {
 	TurnID    string
 	SessionID string
 
-	Plan Plan
+	Plan chatCommon.Plan
 	Spec bizCommon.ISpec
 
-	Sink cCommon.ISink
-	Tool ISopToolInvoker // 由service层的NewSOPTurnToolInvoker创建注入
+	Sink    cCommon.ISink
+	Tool    chatCommon.ISopToolInvoker // 由service层的NewSOPTurnToolInvoker创建注入
+	LLM     chatCommon.ISopLLMInvoker
+	Checker chatCommon.ISOPChecker
 
 	StartAt time.Time
 }
@@ -152,7 +155,7 @@ type PlanModeEngineInput struct {
 // PlanModeEngineOutput 计划执行的结果;转换成Reply由service层来完成
 type PlanModeEngineOutput struct {
 	Answer string // 面向用户的最终答复 (GetSOPChatResultSummary的产物）
-	State  *PlanState
-	Gaps   []Gap
+	State  *chatCommon.PlanState
+	Gaps   []chatCommon.Gap
 	Waves  int
 }

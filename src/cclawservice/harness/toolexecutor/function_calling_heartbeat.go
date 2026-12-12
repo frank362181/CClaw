@@ -13,7 +13,6 @@ import (
 	"time"
 
 	cCommon "my.favorite/cclawservice/common"
-	hCommon "my.favorite/cclawservice/harness/common"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/logging"
 )
@@ -76,7 +75,7 @@ func (h *functionCallingHeartbeat) trySend(e cCommon.ToolEvent) (ok bool) {
 }
 
 func startHeartbeat(ctx context.Context, out chan<- cCommon.ToolEvent, seq int, name string, startAt int64) *functionCallingHeartbeat {
-	interval := time.Duration(hCommon.ToolCallingHeartbeatInterval) * time.Second
+	interval := time.Duration(ToolCallingHeartbeatInterval) * time.Second
 
 	if interval <= 0 || out == nil {
 		return nil

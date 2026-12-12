@@ -63,6 +63,46 @@ func FlattenJSON(prefix string, value interface{}, maxLength int, out map[string
 	}
 }
 
+func FlattenJSONEx(data []byte) string {
+	var payload interface{}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return string(data)
+	}
+
+	var sb strings.Builder
+	var walk func(v interface{}, depth int)
+	walk = func(v interface{}, depth int) {
+		if depth > 8 {
+			return
+		}
+
+		switch v := v.(type) {
+		case map[string]interface{}:
+			for key, child := range v {
+				switch strings.ToLower(key) {
+				case "context", "content", "text":
+					if s, ok := child.(string); ok && strings.TrimSpace(s) != BlankString {
+						sb.WriteString(s)
+						sb.WriteString("\n")
+						continue
+					}
+				}
+				walk(child, depth+1)
+			}
+		case []interface{}:
+			for _, child := range v {
+				walk(child, depth+1)
+			}
+		}
+	}
+	walk(payload, 0)
+	if sb.Len() == 0 {
+		return string(data)
+	}
+
+	return sb.String()
+}
+
 // ExtractJsonObjectFromString 从纯文本中"最后一个完整的JSON对象"
 func ExtractJsonObjectFromString(text string) (string, bool) {
 	trimmed := strings.TrimSpace(text)
