@@ -68,6 +68,8 @@ const (
 )
 
 const (
+	DefaultLLMTaskBudget = 60000 // 单次 LLM 任务带入的材料正文上限(rune)
+
 	DefaultToolArgsMaxBytes = 32 * 1024 // 工具调用的函数入参最大的大小
 
 	defaultMaxTasks        = 32
@@ -187,6 +189,8 @@ type PlanArguments struct {
 	KnownTools         map[string]struct{} // 必填:SKILL.md中outline含tool必须给出工具名称
 
 	ScaleSnapshot cost.MaterialScaleSnapshot // 材料规模由调用方注入;0 值表示未扫描,退化为原来的常量口径
+
+	Content bizCommon.ISopContentPolicy // 技能内容策略
 }
 
 // Severity 缺口级别
@@ -335,11 +339,6 @@ func (p *NopPlanEventSink) OnGate(task PlanTask, gaps []Gap)          {}
 
 // ArtifactExtractor 把工具的原始输出抽取出来形成产物
 type ArtifactExtractor func(planTask PlanTask, rawData string) (bizCommon.Artifact, error)
-
-const (
-	DefaultLLMTaskBudget    = 60000 // 单次 LLM 任务带入的材料正文上限(rune)
-	DefaultLLMTaskMaxTokens = 16384 // LLM默认最大的token(单次)
-)
 
 // LLMTaskRequest 一次LLM任务请求的参数
 type LLMTaskRequest struct {

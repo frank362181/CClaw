@@ -175,7 +175,7 @@ func BuildPlanFromSkillSOPOutline(skillId string, sopSteps []hCommon.SkillSOPSte
 	}
 
 	// 6. 预算估算
-	plan.PlanPayload = estimatePlanPayload(tasks, plan.Waves, args)
+	plan.PlanPayload = estimatePlanPayload(skillId, tasks, plan.Waves, args)
 
 	return plan, nil
 }
@@ -553,7 +553,7 @@ const (
 	planTaskEstimateToolTokens = 8 * 1024
 )
 
-func estimatePlanPayload(planTasks []chatCommon.PlanTask, waves int, planArgs chatCommon.PlanArguments) cost.PlanPayload {
+func estimatePlanPayload(skillId string, planTasks []chatCommon.PlanTask, waves int, planArgs chatCommon.PlanArguments) cost.PlanPayload {
 	workPayload := cost.PlanPayload{
 		TaskCount: len(planTasks),
 		WaveCount: waves,
@@ -585,11 +585,11 @@ func estimatePlanPayload(planTasks []chatCommon.PlanTask, waves int, planArgs ch
 
 	tokens += cost.EstimateMaterialsToken(planArgs.ScaleSnapshot, planArgs.ScaleSnapshot.MaterialTokensPerFile, planArgs.ScaleSnapshot.MaterialTokensCapacity)
 	workPayload.EstTokens = tokens
-	ingestMs := cost.EstimateMaterialLatency(planArgs.ScaleSnapshot, planArgs.ScaleSnapshot.MaterialIngestTimeoutPerFile).Milliseconds()
-
-	workPayload.EstLatency = time.Duration(estimateCriticalPathMilliSecond(planTasks, ingestMs)) * time.Millisecond
-
-	workPayload.EstLatencyMs = workPayload.EstLatency.Milliseconds()
+	plan := chatCommon.Plan{SkillID: skillId, Tasks: planTasks, Waves: waves}
+	latency := estimatePlanLatency(plan, planArgs.Content, planArgs.ScaleSnapshot)
+	workPayload.EstLatency = time.Duration(latency.P50Ms) * time.Millisecond
+	workPayload.EstLatencyMs = latency.P50Ms
+	workPayload.EstLatencyP90Ms = latency.P90Ms
 
 	return workPayload
 }

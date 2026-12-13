@@ -15,6 +15,7 @@ import (
 	"my.favorite/cclawservice/common/llmproto"
 	"my.favorite/cclawservice/harness/security"
 	chatCommon "my.favorite/cclawservice/runtime/common"
+	"my.favorite/cclawservice/runtime/cost"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/logging"
 )
@@ -73,7 +74,7 @@ func (v *SopLLMInvoker) InvokeLLMTask(ctx context.Context, llmTaskReq chatCommon
 		base = providerMax
 	}
 	if base <= 0 {
-		base = chatCommon.DefaultLLMTaskMaxTokens
+		base = cost.DefaultLLMTaskMaxTokens
 	}
 
 	var lastErr error
@@ -132,51 +133,6 @@ func (v *SopLLMInvoker) InvokeLLMTask(ctx context.Context, llmTaskReq chatCommon
 	return best, lastErr
 }
 
-// // =============================== check 任务===========================
-//
-//	type SopLLMChecker struct {
-//		turnState *chatCommon.TurnState
-//	}
-//
-// var _ bizCommon.ISOPChecker = (*SopLLMChecker)(nil)
-//
-//	func NewSopLLMChecker(turnState *chatCommon.TurnState) *SopLLMChecker {
-//		return &SopLLMChecker{
-//			turnState: turnState,
-//		}
-//	}
-//
-//	func (c *SopLLMChecker) RunCheck(ctx context.Context, req bizCommon.CheckTaskRequest) []bizCommon.CheckTaskResponse {
-//		draft := materialRaw(req.Materials["draft"], 0)
-//
-//		metricsText := materialText(req.Materials["extracted_metrics"], 0)
-//		parsedText := materialText(req.Materials["parsed_context"], 0)
-//
-//		metricsRaw := materialRaw(req.Materials["extracted_metrics"], 0)
-//		parsedRaw := materialRaw(req.Materials["parsed_context"], 0)
-//
-//		checkResponses := npa.VerifyReport(npa.VerifyRequest{
-//			Checks:      req.Checks,
-//			Draft:       draft,
-//			MetricsText: metricsText,
-//			ParsedText:  parsedText,
-//			MetricsJson: metricsRaw,
-//			ParsedJson:  parsedRaw,
-//			Spec:        req.Spec,
-//		})
-//
-//		out := make([]bizCommon.CheckTaskResponse, 0, len(checkResponses))
-//		for _, resp := range checkResponses {
-//			out = append(out, bizCommon.CheckTaskResponse{
-//				Code:   resp.Code,
-//				Detail: resp.Detail,
-//				Fail:   resp.Fail,
-//				Passed: resp.Passed,
-//			})
-//		}
-//
-//		return out
-//	}
 func needBiggerBudget(finish, content string) bool {
 	if !strings.EqualFold(finish, llmproto.FinishReasonLength) {
 		return false
@@ -197,46 +153,6 @@ func needBiggerBudget(finish, content string) bool {
 
 	return true
 }
-
-//
-//// 取单个产物的正文:text 直接用 context；file读取文件(JSON 递归抽取 content/text)
-//func materialText(artifact bizCommon.Artifact, limit int) string {
-//	raw := strings.TrimSpace(artifact.Context)
-//	if raw == pCommon.BlankString && artifact.AbsolutePath != pCommon.BlankString {
-//		data, err := os.ReadFile(artifact.AbsolutePath)
-//		if err == nil {
-//			if strings.EqualFold(filepath.Ext(artifact.AbsolutePath), ".json") {
-//				raw = pCommon.FlattenJSONEx(data)
-//			} else {
-//				raw = string(data)
-//			}
-//		}
-//	}
-//
-//	if limit <= 0 || limit > defaultSopCheckCorpusCapacity {
-//		limit = defaultSopCheckCorpusCapacity
-//	}
-//
-//	if len([]rune(raw)) > limit {
-//		raw = pCommon.TruncateRunes(raw, limit, common.TruncatedMarker)
-//	}
-//
-//	return raw
-//}
-//
-//func materialRaw(artifact bizCommon.Artifact, limit int) string {
-//	raw := strings.TrimSpace(artifact.Context)
-//	if artifact.AbsolutePath != pCommon.BlankString {
-//		if data, err := os.ReadFile(artifact.AbsolutePath); err == nil {
-//			raw = string(data)
-//		}
-//	}
-//	if limit > 0 && len([]rune(raw)) > limit {
-//		raw = pCommon.TruncateRunes(raw, limit, common.TruncatedMarker)
-//	}
-//
-//	return raw
-//}
 
 type NopLLMInvoker struct{}
 

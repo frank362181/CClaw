@@ -16,6 +16,7 @@ import (
 	"my.favorite/cclawservice/common/llmproto"
 	"my.favorite/cclawservice/harness/security"
 	"my.favorite/cclawservice/model/dataobject"
+	"my.favorite/cclawservice/runtime/cost"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -154,13 +155,7 @@ func BuildLLMTaskRequest(req PlanRequest, planTask PlanTask, repo *ArtifactMgr, 
 	})
 
 	// 章节预算输出的token
-	maxTokens := planTask.Contract.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = content.SectionOutputBudgetTokens(planTask.Section)
-	}
-	if maxTokens <= DefaultLLMTaskMaxTokens {
-		maxTokens = DefaultLLMTaskMaxTokens
-	}
+	maxTokens := cost.ResolveLLMTaskMaxTokens(planTask.Contract.MaxTokens, planTask.Section, content) //planTask.Contract.MaxTokens
 	return LLMTaskRequest{
 		TurnID:       req.TurnID,
 		SessionID:    req.SessionID,

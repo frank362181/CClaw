@@ -15,14 +15,17 @@ import (
 )
 
 const (
+	// 非LLM步骤的基准耗时
 	estMsPerToolCall = 1500
+	estMsPerCheck    = 4500
+	estMsPerMerge    = 500
 
-	estMsPerCheck = 4500
-	estMsPerMerge = 500
+	planOCRFactor        = 6.0  // 有ocr时可能需要很长时间
+	estRetryProbability  = 0.25 // P90 悲观预估系数
+	estRepairProbability = 0.15
 
-	planOCRFactor          = 6.0  // 有ocr时可能需要很长时间
-	planContentionPerExtra = 0.15 //每多一个并发增加 0.15,封顶 2.5
-	planContentionCeil     = 2.5
+	latencyBasisModel      = "model"
+	latencyBasisCalibrated = "calibrated"
 )
 
 type PlanDAGNode struct {
@@ -49,36 +52,40 @@ type PlanDAG struct {
 	// UI卡片上显示的第一行业务标识
 	Headers []bizCommon.PlanDisplayField `json:"headers,omitempty"`
 
-	TaskCount      int                     `json:"taskCount"`
-	WaveCount      int                     `json:"waveCount"`
-	EstTokens      int64                   `json:"estTokens"`
-	EstLatencyMs   int64                   `json:"estLatencyMs"` // milli-second
-	CriticalPathMs int64                   `json:"criticalPathMs"`
-	MaterialFiles  int                     `json:"materialFiles"`
-	MaterialBytes  int64                   `json:"materialBytes"`
-	MaterialTokens int64                   `json:"materialTokens,omitempty"` // 材料正文折算的tokens(UI第二行)
-	Targets        []chatCommon.PlanTarget `json:"targets,omitempty"`
-	Warnings       []string                `json:"warnings,omitempty"`
-	Tasks          []PlanDAGNode           `json:"tasks"`
+	TaskCount        int                     `json:"taskCount"`
+	WaveCount        int                     `json:"waveCount"`
+	EstTokens        int64                   `json:"estTokens"`
+	EstLatencyMs     int64                   `json:"estLatencyMs"` // milli-second
+	EstLatencyLowMs  int64                   `json:"estLatencyLowMs,omitempty"`
+	EstLatencyHighMs int64                   `json:"estLatencyHighMs,omitempty"`
+	EstBasis         string                  `json:"estBasis,omitempty"`
+	CriticalPathMs   int64                   `json:"criticalPathMs"`
+	MaterialFiles    int                     `json:"materialFiles"`
+	MaterialBytes    int64                   `json:"materialBytes"`
+	MaterialTokens   int64                   `json:"materialTokens,omitempty"` // 材料正文折算的tokens(UI第二行)
+	Targets          []chatCommon.PlanTarget `json:"targets,omitempty"`
+	Warnings         []string                `json:"warnings,omitempty"`
+	Tasks            []PlanDAGNode           `json:"tasks"`
+}
+
+type LatencyEstimate struct {
+	P50Ms    int64 // 主口径:各步骤一次成功的估计
+	P90Ms    int64 // 悲观估计:包含重试
+	Basis    string
+	IngestMs int64 // 材料解析的独立估算
 }
 
 func BuildDAG(plan chatCommon.Plan, content bizCommon.ISopContentPolicy, scale cost.MaterialScaleSnapshot) PlanDAG {
-	ingestMs := cost.EstimateMaterialLatency(scale, 0).Milliseconds()
-	if ingestMs <= 0 {
-		ingestMs = estMsPerToolCall
-	}
+	content = bizCommon.GetContentPolicy(content)
+	latency := estimatePlanLatency(plan, content, scale)
+	pf := cost.DefaultLLMTimeProfile()
+
 	nodes := make([]PlanDAGNode, 0, len(plan.Tasks))
 	levelMax := make(map[int]int64, 8)
 	levelPeak := make(map[int]string, 8)
-	content = bizCommon.GetContentPolicy(content)
 
-	var estMs int64
 	for _, task := range plan.Tasks {
-		if task.ID == "ingest" {
-			estMs = ingestMs
-		} else {
-			estMs = estimateTaskMilliSecond(task)
-		}
+		estMs := estimateTaskLatency(task, content, pf, latency.IngestMs)
 
 		if !task.Conditional && estMs > levelMax[task.Depth] {
 			levelMax[task.Depth] = estMs
@@ -133,84 +140,145 @@ func BuildDAG(plan chatCommon.Plan, content bizCommon.ISopContentPolicy, scale c
 	}
 
 	return PlanDAG{
-		SkillID:        plan.SkillID,
-		TaskCount:      taskCount,
-		WaveCount:      waveCount,
-		EstTokens:      plan.EstTokens,
-		EstLatencyMs:   plan.EstLatency.Milliseconds(),
-		CriticalPathMs: estimateCriticalPathMilliSecond(plan.Tasks, ingestMs),
-		MaterialFiles:  plan.MaterialFiles,
-		MaterialBytes:  plan.MaterialBytes,
-		Targets:        plan.Targets,
-		Warnings:       plan.Warnings,
-		Tasks:          nodes,
+		SkillID:          plan.SkillID,
+		TaskCount:        taskCount,
+		WaveCount:        waveCount,
+		EstTokens:        plan.EstTokens,
+		EstLatencyMs:     latency.P50Ms,
+		EstLatencyLowMs:  latency.P50Ms,
+		EstLatencyHighMs: latency.P90Ms,
+		EstBasis:         latency.Basis,
+		CriticalPathMs:   latency.P50Ms,
+		MaterialFiles:    plan.MaterialFiles,
+		MaterialBytes:    plan.MaterialBytes,
+		Targets:          plan.Targets,
+		Warnings:         plan.Warnings,
+		Tasks:            nodes,
 	}
 }
 
-func estimateCriticalPathMilliSecond(tasks []chatCommon.PlanTask, ingestMs int64) int64 {
-	levelMax := make(map[int]int64, 8)
-	levelLLMFanout := make(map[int]int, 8)
+func estimatePlanLatency(plan chatCommon.Plan, content bizCommon.ISopContentPolicy, scale cost.MaterialScaleSnapshot) LatencyEstimate {
+	pf := cost.DefaultLLMTimeProfile()
+	ingestMs := cost.EstimateMaterialLatency(scale, cost.MaterialLatencyConfig{
+		OtherFactor: planOCRFactor,
+	}).Milliseconds()
 
+	if ingestMs <= 0 {
+		ingestMs = estMsPerToolCall
+	}
+	p50, p90 := estimateWaves(plan.Tasks, content, pf, ingestMs)
+	return LatencyEstimate{
+		P50Ms:    p50,
+		P90Ms:    p90,
+		Basis:    latencyBasisModel,
+		IngestMs: ingestMs,
+	}
+}
+
+// 单波次的聚合统计
+type waveStat struct {
+	maxMs     int64   // 最慢的一条
+	sumTokens int64   // 全部 LLM步的token之间
+	llmCount  int     // LLM 步个数
+	extra     float64 // 该波次最大的期望额外轮次
+	hashTask  bool
+}
+
+// 按depth汇总波次
+func collectWaves(tasks []chatCommon.PlanTask, content bizCommon.ISopContentPolicy, pf cost.LLMTimeProfile, ingestMs int64) map[int]*waveStat {
+	waves := make(map[int]*waveStat, 8)
 	for _, task := range tasks {
 		if task.Conditional {
+			continue // 不占初次波次
+		}
+
+		ms, tokens := estimateTaskLatencyPair(task, content, pf, ingestMs)
+		wave := waves[task.Depth]
+		if wave == nil {
+			wave = &waveStat{}
+			waves[task.Depth] = wave
+		}
+
+		wave.hashTask = true
+		if ms > wave.maxMs {
+			wave.maxMs = ms
+		}
+		wave.sumTokens += tokens
+		if task.Kind == chatCommon.PlanTaskLLM {
+			wave.llmCount++
+		}
+		if extra := expectedExtraRounds(task); extra > wave.extra {
+			wave.extra = extra
+		}
+	}
+
+	return waves
+}
+
+func estimateWaves(tasks []chatCommon.PlanTask, content bizCommon.ISopContentPolicy, pf cost.LLMTimeProfile, ingestMs int64) (p50Ms int64, p90Ms int64) {
+	var p50, p90 float64
+
+	for _, wave := range collectWaves(tasks, content, pf, ingestMs) {
+		if !wave.hashTask {
 			continue
 		}
 
-		ms := estimateTaskMilliSecond(task)
-		if task.ID == "ingest" && ingestMs > 0 {
-			ms = ingestMs
-			if ocrEnabled(task) {
-				ms = int64(float64(ms) * planOCRFactor)
+		waveMs := float64(wave.maxMs)
+		if wave.llmCount > 0 {
+			// 同波次多步并发:受provider聚合吞吐约束
+			if agg := pf.ParallelMs(wave.sumTokens); float64(agg) > waveMs {
+				waveMs = float64(agg)
 			}
 		}
 
-		if ms > levelMax[task.Depth] {
-			levelMax[task.Depth] = ms
-		}
-		if task.Kind == chatCommon.PlanTaskLLM {
-			levelLLMFanout[task.Depth]++
-		}
+		p50 += waveMs
+		p90 += waveMs * (1 + wave.extra)
 	}
 
-	var total int64
-	for depth, ms := range levelMax {
-		total += int64(float64(ms) * contentionFactor(levelLLMFanout[depth]))
+	p50Ms = int64(p50)
+	p90Ms = int64(p90)
+	if p90Ms < p50Ms {
+		p90Ms = p50Ms
 	}
 
-	return total
+	return p50Ms, p90Ms
 }
 
-func estimateTaskMilliSecond(task chatCommon.PlanTask) int64 {
-	var ms int64
-	switch task.Kind {
-	case chatCommon.PlanTaskLLM:
-		ms = int64(cost.CalcLLMMsP90())
-	case chatCommon.PlanTaskCheck:
-		ms = estMsPerCheck
-	case chatCommon.PlanTaskMerge:
-		ms = estMsPerMerge
-	default:
-		ms = estMsPerToolCall
+func expectedExtraRounds(task chatCommon.PlanTask) float64 {
+	extra := 0.0
+	if task.MaxTries > 1 {
+		extra += float64(task.MaxTries-1) * estRetryProbability
 	}
 
-	if ocrEnabled(task) {
-		ms = int64(float64(ms) * planOCRFactor)
+	if task.MaxRounds > 1 {
+		extra += float64(task.MaxRounds-1) * estRepairProbability
 	}
 
+	return extra
+}
+
+func estimateTaskLatency(task chatCommon.PlanTask, content bizCommon.ISopContentPolicy, pf cost.LLMTimeProfile, ingestMs int64) int64 {
+	ms, _ := estimateTaskLatencyPair(task, content, pf, ingestMs)
 	return ms
 }
 
-func contentionFactor(fanout int) float64 {
-	if fanout <= 1 {
-		return 1
-	}
+// 单步耗时 + 该步的 token,也是返回该两个值
+func estimateTaskLatencyPair(task chatCommon.PlanTask, content bizCommon.ISopContentPolicy, pf cost.LLMTimeProfile, ingestMs int64) (ms int64, tokens int64) {
+	switch task.Kind {
+	case chatCommon.PlanTaskLLM:
+		tokens = pf.StepTokens(cost.ResolveLLMTaskMaxTokens(task.Contract.MaxTokens, task.Section, content))
+		return pf.StepMs(tokens), tokens
+	case chatCommon.PlanTaskCheck:
+		return estMsPerCheck, 0
+	case chatCommon.PlanTaskMerge:
+		return estMsPerMerge, 0
+	default:
+		if task.ID == "ingest" && ingestMs > 0 {
+			return ingestMs, 0
+		}
 
-	factor := 1 + planContentionPerExtra*float64(fanout-1)
-	if factor > planContentionCeil {
-		factor = planContentionCeil
+		return estMsPerToolCall, 0
 	}
-
-	return factor
 }
 
 func ocrEnabled(task chatCommon.PlanTask) bool {

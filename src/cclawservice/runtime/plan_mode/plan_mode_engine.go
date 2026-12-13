@@ -180,6 +180,7 @@ func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.Sk
 	defaultPlanArgs := chatCommon.DefaultPlanArguments()
 	defaultPlanArgs.KnownTools = hCommon.ConvertBasicTools2Map(doc.FrontMatter)
 	defaultPlanArgs.ScaleSnapshot = scale
+	defaultPlanArgs.Content = content
 
 	plan, err := BuildPlanFromSkillSOPOutline(skillID, doc.FrontMatter.SOPOutLines, spec, defaultPlanArgs)
 	if err != nil {
