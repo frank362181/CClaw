@@ -18,7 +18,6 @@ import (
 	"time"
 
 	bizCommon "my.favorite/cclawservice/biz/common"
-	"my.favorite/cclawservice/biz/npa"
 	cCommon "my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/common/llmproto"
 	chatCommon "my.favorite/cclawservice/runtime/common"
@@ -33,6 +32,9 @@ const (
 
 	// 单个LLM任务的墙钟预算:超时立即降级/失败,避免单段重试 * 慢 provider 而将整个波次拖过上限
 	llmTaskTimeBudget = 6 * time.Minute
+
+	// LLM生成期的心跳间隔:必须明显小于SSE看门狗的停滞阈值,否则会被误判为卡死
+	llmHeartbeatInterval = 20 * time.Second
 )
 
 // Extractors 按照工具名索引的抽取器
@@ -73,7 +75,8 @@ type SopChatBotParams struct {
 	PlanStorge chatCommon.IPlanStorage
 
 	LLM     chatCommon.ISopLLMInvoker
-	Checker chatCommon.ISOPChecker
+	Checker bizCommon.ISOPChecker
+	Content bizCommon.ISopContentPolicy // 内容策略(材料、摘要等)
 }
 
 type SopChatBotRunner struct {
@@ -85,7 +88,8 @@ type SopChatBotRunner struct {
 	planStorage chatCommon.IPlanStorage
 
 	llm     chatCommon.ISopLLMInvoker
-	checker chatCommon.ISOPChecker
+	checker bizCommon.ISOPChecker
+	content bizCommon.ISopContentPolicy
 
 	maxRoutines int           // 单波并发上限
 	tasksWait   time.Duration // 单波收敛上限
@@ -103,6 +107,7 @@ func NewSopChatBotRunner(chatBotParams SopChatBotParams) *SopChatBotRunner {
 
 		llm:     chatBotParams.LLM,
 		checker: chatBotParams.Checker,
+		content: bizCommon.GetContentPolicy(chatBotParams.Content),
 
 		maxRoutines: 8,
 		tasksWait:   time.Duration(600) * time.Second,
@@ -116,6 +121,10 @@ func NewSopChatBotRunner(chatBotParams SopChatBotParams) *SopChatBotRunner {
 	}
 	if planExecutor.planStorage == nil {
 		planExecutor.planStorage = chatCommon.NewNoPlanStorage() //Plan存储的兜底
+	}
+
+	if planExecutor.llm == nil {
+		planExecutor.llm = NopLLMInvoker{}
 	}
 
 	return planExecutor
@@ -313,7 +322,8 @@ func (e *SopChatBotRunner) runToolTask(ctx context.Context, req chatCommon.PlanR
 		return
 	}
 
-	raw, err := req.Tool.Invoke(ctx, req.PlanMem.NegID, req.SessionID, planTask.Action, args)
+	//raw, err := req.Tool.Invoke(ctx, req.PlanMem.NegID, req.SessionID, planTask.Action, args)
+	raw, err := invokeTaskTool(ctx, req.Tool, req.PlanMem.NegID, req.SessionID, planTask.ID, planTask.Action, args)
 	if err != nil {
 		gapDetail := err.Error()
 		if strings.Contains(strings.ToLower(gapDetail), "args too large") {
@@ -444,6 +454,7 @@ func (e *SopChatBotRunner) runLLMTask(ctx context.Context, req chatCommon.PlanRe
 
 	// 非流式 llm 调用可能持续数分钟,期间必须发心跳,否则SSE看门狗会abort整轮
 	stopHeartbeat := e.startLLMHeartbeat(ctx, req, planTask)
+	defer stopHeartbeat() // 兜底:任何panic/提前返回都不留下心跳残留(停止函数幂等)
 
 	taskCtx, cancelTask := context.WithTimeout(ctx, llmTaskTimeBudget)
 	defer cancelTask()
@@ -457,7 +468,7 @@ func (e *SopChatBotRunner) runLLMTask(ctx context.Context, req chatCommon.PlanRe
 		lastErr error
 	)
 	for attempt := 0; attempt < tries; attempt++ {
-		result, lastErr = invoker.InvokeLLMTask(taskCtx, chatCommon.BuildLLMTaskRequest(req, planTask, artifactRepo))
+		result, lastErr = invoker.InvokeLLMTask(taskCtx, chatCommon.BuildLLMTaskRequest(req, planTask, artifactRepo, e.content))
 		if lastErr == nil {
 			break
 		}
@@ -486,7 +497,7 @@ func (e *SopChatBotRunner) runLLMTask(ctx context.Context, req chatCommon.PlanRe
 		}
 	}
 
-	stopHeartbeat() // 不能忘记该语句
+	stopHeartbeat() // 提前停止:后面的降级/门禁流程不该再报"生成中"(defer兜底,此处幂等)
 
 	if lastErr != nil {
 		// 降级处理
@@ -516,7 +527,7 @@ func (e *SopChatBotRunner) runLLMTask(ctx context.Context, req chatCommon.PlanRe
 
 	// 没有出错
 	text := strings.TrimSpace(result.Text)
-	text = npa.StripLeadingString(text, planTask.Section, 2)
+	text = e.content.StripLeadingHeading(text, planTask.Section, 2)
 	// 1. 产出内容为空
 	if text == pCommon.BlankString {
 		e.degradeLLMTask(ctx, req, planTask, planState, stateMu, artifactRepo,
@@ -526,7 +537,7 @@ func (e *SopChatBotRunner) runLLMTask(ctx context.Context, req chatCommon.PlanRe
 
 	// 2. 有实际内容
 	body := text
-	if heading := npa.GetHeadingTitle(planTask.Section); heading != pCommon.BlankString {
+	if heading := strings.TrimSpace(e.content.SectionHeading(planTask.Section)); heading != pCommon.BlankString {
 		body = heading + "\n\n" + text
 	}
 
@@ -554,13 +565,31 @@ func (e *SopChatBotRunner) runLLMTask(ctx context.Context, req chatCommon.PlanRe
 			"finish":  result.FinishReason,
 		},
 	}
+
+	name := strings.TrimSpace(planTask.Produces)
+	if name == pCommon.BlankString {
+		// 没有产物名 = 无内容可落地(不进 t_artifact,不进planState,不出现在终稿中产出)
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
+			TaskID:   planTask.ID,
+			Status:   chatCommon.StatusFailed,
+			GatePass: false,
+			Err:      "llm:produces is empty,output dropped",
+		}, req, artifactRepo)
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateLLMFailed,
+			TaskID:   planTask.ID,
+			Section:  planTask.Section,
+			Detail:   "任务未声明 produces,生成内容无法落地（请在 SKILL.md 补 produces）",
+			Severity: chatCommon.SeverityFail,
+		}}, req)
+		return
+	}
+
 	artifactRepo.Put(artifact)
 
-	if name := strings.TrimSpace(planTask.Produces); name != pCommon.BlankString {
-		stateMu.Lock()
-		planState.Artifacts[artifact.Name] = artifact
-		stateMu.Unlock()
-	}
+	stateMu.Lock()
+	planState.Artifacts[artifact.Name] = artifact
+	stateMu.Unlock()
 
 	e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 		TaskID:   planTask.ID,
@@ -576,14 +605,36 @@ func (e *SopChatBotRunner) runLLMTask(ctx context.Context, req chatCommon.PlanRe
 // 保证下游 needs 拿得到产物，不因单段失败而整链连坐。
 func (e *SopChatBotRunner) degradeLLMTask(ctx context.Context, req chatCommon.PlanRequest, planTask chatCommon.PlanTask,
 	planState *chatCommon.PlanState, stateMu *sync.Mutex, artifactRepo *chatCommon.ArtifactMgr, cause error) {
+	// 没有下游消费者这个占位产物,写了只会产生空名 artifact,直接按失败处理
+	if strings.TrimSpace(planTask.Produces) == pCommon.BlankString {
+		causeText := "unknown"
+		if cause != nil {
+			causeText = pCommon.TruncateRunes(cause.Error(), 200, cCommon.TruncatedMarker)
+		}
+
+		e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
+			TaskID:   planTask.ID,
+			Status:   chatCommon.StatusFailed,
+			GatePass: false,
+			Err:      "degraded:no_produces:" + causeText,
+		}, req, artifactRepo)
+		e.addGaps(stateMu, planState, []chatCommon.Gap{{
+			Code:     chatCommon.CodeTaskGateLLMFailed,
+			TaskID:   planTask.ID,
+			Section:  planTask.Section,
+			Detail:   "任务未声明 produces,降级无处落盘：" + causeText,
+			Severity: chatCommon.SeverityFail,
+		}}, req)
+		return
+	}
 
 	reason := "unknown"
 	if cause != nil {
 		reason = pCommon.TruncateRunes(cause.Error(), 200, cCommon.TruncatedMarker)
 	}
 
-	degradedBody := fmt.Sprintf("> ⚠️ 本节生成失败：%s\n>\n> 请人工补写后重新生成。\n", reason)
-	if heading := npa.GetHeadingTitle(planTask.Section); heading != pCommon.BlankString {
+	degradedBody := fmt.Sprintf("> %s：%s\n>\n> 请人工补写后重新生成。\n", bizCommon.DegradedSectionMarker, reason)
+	if heading := e.content.SectionHeading(planTask.Section); heading != pCommon.BlankString {
 		degradedBody = heading + "\n\n" + degradedBody
 	}
 
@@ -610,9 +661,9 @@ func (e *SopChatBotRunner) degradeLLMTask(ctx context.Context, req chatCommon.Pl
 
 	e.mark(stateMu, planState, planTask, chatCommon.PlanTaskState{
 		TaskID:   planTask.ID,
-		Status:   chatCommon.StatusSucceeded,
+		Status:   chatCommon.StatusDegraded,
 		Artifact: degraded.Name,
-		GatePass: true,
+		GatePass: false,
 		Err:      "degraded:" + reason,
 	}, req, artifactRepo)
 
@@ -652,7 +703,7 @@ func (e *SopChatBotRunner) runCheckTask(ctx context.Context, req chatCommon.Plan
 		}
 	}
 
-	checkResponses := checker.RunCheck(ctx, chatCommon.CheckTaskRequest{
+	checkResponses := checker.RunCheck(ctx, bizCommon.CheckTaskRequest{
 		TurnID:    req.TurnID,
 		SessionID: req.SessionID,
 		NegID:     req.PlanMem.NegID,
@@ -932,33 +983,55 @@ func (e *SopChatBotRunner) markNotFinish(planTasks []chatCommon.PlanTask, waitEr
 	return true // 依赖链已断,不再进入后续波次
 }
 
+// startLLMHeartbeat 启动LLM生成期的心跳上报,返回停止函数(幂等,可安全defer多次)
 func (e *SopChatBotRunner) startLLMHeartbeat(ctx context.Context, req chatCommon.PlanRequest, planTask chatCommon.PlanTask) func() {
-	done := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(time.Duration(20) * time.Second)
-		defer ticker.Stop()
-
-		begin := pCommon.GetDatetimeUtilityInstance().GetNow()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				elapsed := int(time.Since(begin).Seconds())
-				req.Sink.OnTask(planTask, chatCommon.PlanTaskState{
-					TaskID: planTask.ID,
-					Status: chatCommon.StatusRunning,
-					Note:   fmt.Sprintf("%s 生成中… (%ds)", GetTaskLabel(planTask), elapsed),
-				})
-			}
-		}
-	}()
-
-	return func() {
-		close(done)
+	scope := concurrency.GetTaskManager().NewScope(fmt.Sprintf("%s:llm-heartbeat:%s", req.TurnID, planTask.ID), 1)
+	if err := scope.Go(ctx, concurrency.RoutineSpec{
+		Name: "sop-llm-heartbeat-" + planTask.ID,
+		Fn: func(runCtx context.Context) error {
+			runLLMHeartbeat(runCtx, e.content, req, planTask, llmHeartbeatInterval)
+			return nil
+		},
+	}); err != nil {
+		// manager关停中或名额被拒:心跳只是尽力而为,绝不阻断LLM调用
+		scope.Cancel() // 未启动的scope要摘掉,避免 Stats().Scopes 长跑不降
+		logging.LogWarnF("plan llm task: heartbeat not started,turn=%s,task=%s,err:%s", req.TurnID, planTask.ID, err.Error())
+		return func() {}
 	}
+
+	var once sync.Once
+	return func() {
+		once.Do(scope.Cancel)
+	}
+}
+
+// runLLMHeartbeat 周期上报"生成中",直到runCtx结束(scope取消/上层ctx取消)
+func runLLMHeartbeat(runCtx context.Context, content bizCommon.ISopContentPolicy, req chatCommon.PlanRequest, planTask chatCommon.PlanTask, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	begin := pCommon.GetDatetimeUtilityInstance().GetNow()
+	for {
+		select {
+		case <-runCtx.Done():
+			return
+		case <-ticker.C:
+			elapsed := int(time.Since(begin).Seconds())
+			req.Sink.OnTask(planTask, chatCommon.PlanTaskState{
+				TaskID: planTask.ID,
+				Status: chatCommon.StatusRunning,
+				Note:   fmt.Sprintf("%s 生成中… (%ds)", GetTaskLabel(content, planTask), elapsed),
+			})
+		}
+	}
+}
+
+// 优先调用带有TaskID的调用路径
+func invokeTaskTool(ctx context.Context, invoker chatCommon.ISopToolInvoker, negID, sessionID, taskID, toolName string, args map[string]string) (string, error) {
+	if taskInvoker, ok := invoker.(chatCommon.ISopToolInvoker); ok {
+		return taskInvoker.InvokeTask(ctx, negID, sessionID, taskID, toolName, args)
+	}
+	return invoker.Invoke(ctx, negID, sessionID, toolName, args)
 }
 
 // 把断点续跑带回来的产物装进repo
@@ -1089,6 +1162,8 @@ func getPlanStatus(aborted bool, abortReason string, state *chatCommon.PlanState
 			return chatCommon.StatusFailed
 		case chatCommon.StatusCanceled:
 			return chatCommon.StatusCanceled
+		case chatCommon.StatusDegraded:
+			return chatCommon.StatusDegraded
 		}
 	}
 

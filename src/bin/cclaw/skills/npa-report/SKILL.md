@@ -114,6 +114,7 @@ tools:
 #   - verify 必须 produces,否则 evaluate 没有依赖锚点(波次会算错)。
 sop-out-lines:
   - id: ingest
+    title: 材料解析
     kind: tool
     tool: npa_ingest
     produces: parsed_context
@@ -124,6 +125,7 @@ sop-out-lines:
     max_tries: 2
 
   - id: extract
+    title: 指标抽取
     kind: tool
     tool: npa_extract_metrics
     needs: [parsed_context]
@@ -133,6 +135,7 @@ sop-out-lines:
     max_tries: 2
 
   - id: compose
+    title: 报告撰写
     kind: llm
     role: analyst
     needs: [parsed_context, extracted_metrics]
@@ -142,6 +145,7 @@ sop-out-lines:
     policy: read_only
 
   - id: save
+    title: 报告保存
     kind: tool
     tool: npa_save_report
     needs: [draft]
@@ -153,6 +157,7 @@ sop-out-lines:
     max_tries: 2
 
   - id: verify
+    title: 内容校验
     kind: check
     needs: [draft, extracted_metrics, parsed_context]
     produces: verify_report
@@ -160,8 +165,10 @@ sop-out-lines:
     checks: [no_invention, numbers_traceable, derived_recompute, section_complete, citations_exist, materials_consistent]
 
   - id: evaluate
+    title: 质控评审
     kind: llm
     role: evaluator
+    produces: qc_report
     needs: [draft, verify_report]
     contract: { cite: required }
     policy: no_tools

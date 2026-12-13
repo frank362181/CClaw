@@ -7,6 +7,7 @@ package plan_mode
 import (
 	"strings"
 
+	bizCommon "my.favorite/cclawservice/biz/common"
 	"my.favorite/cclawservice/harness/observatory/metrics"
 	chatCommon "my.favorite/cclawservice/runtime/common"
 	"my.favorite/cclawservice/runtime/cost"
@@ -15,17 +16,20 @@ import (
 
 const (
 	estMsPerToolCall = 1500
-	estMsPerLLmCall  = 60000
-	estMsPerCheck    = 4500
-	estMsPerMerge    = 500
 
-	planOCRFactor = 6.0 // 有ocr时可能需要很长时间
+	estMsPerCheck = 4500
+	estMsPerMerge = 500
+
+	planOCRFactor          = 6.0  // 有ocr时可能需要很长时间
+	planContentionPerExtra = 0.15 //每多一个并发增加 0.15,封顶 2.5
+	planContentionCeil     = 2.5
 )
 
 type PlanDAGNode struct {
 	ID          string   `json:"id"`
 	ParentID    string   `json:"parentId,omitempty"`
 	Section     string   `json:"section,omitempty"`
+	Label       string   `json:"label"` // 给人看的步骤名(GetTaskLabel),UI直接展示
 	Kind        string   `json:"kind"`
 	Action      string   `json:"action"`
 	Needs       []string `json:"needs,omitempty"` // 依赖的产物
@@ -40,7 +44,11 @@ type PlanDAGNode struct {
 }
 
 type PlanDAG struct {
-	SkillID        string                  `json:"skillId"`
+	SkillID string `json:"skillId"`
+
+	// UI卡片上显示的第一行业务标识
+	Headers []bizCommon.PlanDisplayField `json:"headers,omitempty"`
+
 	TaskCount      int                     `json:"taskCount"`
 	WaveCount      int                     `json:"waveCount"`
 	EstTokens      int64                   `json:"estTokens"`
@@ -48,12 +56,13 @@ type PlanDAG struct {
 	CriticalPathMs int64                   `json:"criticalPathMs"`
 	MaterialFiles  int                     `json:"materialFiles"`
 	MaterialBytes  int64                   `json:"materialBytes"`
+	MaterialTokens int64                   `json:"materialTokens,omitempty"` // 材料正文折算的tokens(UI第二行)
 	Targets        []chatCommon.PlanTarget `json:"targets,omitempty"`
 	Warnings       []string                `json:"warnings,omitempty"`
 	Tasks          []PlanDAGNode           `json:"tasks"`
 }
 
-func BuildDAG(plan chatCommon.Plan, scale cost.MaterialScaleSnapshot) PlanDAG {
+func BuildDAG(plan chatCommon.Plan, content bizCommon.ISopContentPolicy, scale cost.MaterialScaleSnapshot) PlanDAG {
 	ingestMs := cost.EstimateMaterialLatency(scale, 0).Milliseconds()
 	if ingestMs <= 0 {
 		ingestMs = estMsPerToolCall
@@ -61,10 +70,11 @@ func BuildDAG(plan chatCommon.Plan, scale cost.MaterialScaleSnapshot) PlanDAG {
 	nodes := make([]PlanDAGNode, 0, len(plan.Tasks))
 	levelMax := make(map[int]int64, 8)
 	levelPeak := make(map[int]string, 8)
+	content = bizCommon.GetContentPolicy(content)
 
 	var estMs int64
 	for _, task := range plan.Tasks {
-		if task.ID == "ingest" && ingestMs > 0 {
+		if task.ID == "ingest" {
 			estMs = ingestMs
 		} else {
 			estMs = estimateTaskMilliSecond(task)
@@ -79,6 +89,7 @@ func BuildDAG(plan chatCommon.Plan, scale cost.MaterialScaleSnapshot) PlanDAG {
 			ID:          task.ID,
 			ParentID:    task.ParentID,
 			Section:     task.Section,
+			Label:       GetTaskLabel(content, task),
 			Kind:        task.Kind.String(),
 			Action:      task.Action,
 			Needs:       task.Needs,
@@ -138,6 +149,8 @@ func BuildDAG(plan chatCommon.Plan, scale cost.MaterialScaleSnapshot) PlanDAG {
 
 func estimateCriticalPathMilliSecond(tasks []chatCommon.PlanTask, ingestMs int64) int64 {
 	levelMax := make(map[int]int64, 8)
+	levelLLMFanout := make(map[int]int, 8)
+
 	for _, task := range tasks {
 		if task.Conditional {
 			continue
@@ -154,11 +167,14 @@ func estimateCriticalPathMilliSecond(tasks []chatCommon.PlanTask, ingestMs int64
 		if ms > levelMax[task.Depth] {
 			levelMax[task.Depth] = ms
 		}
+		if task.Kind == chatCommon.PlanTaskLLM {
+			levelLLMFanout[task.Depth]++
+		}
 	}
 
 	var total int64
-	for _, ms := range levelMax {
-		total += ms
+	for depth, ms := range levelMax {
+		total += int64(float64(ms) * contentionFactor(levelLLMFanout[depth]))
 	}
 
 	return total
@@ -168,7 +184,7 @@ func estimateTaskMilliSecond(task chatCommon.PlanTask) int64 {
 	var ms int64
 	switch task.Kind {
 	case chatCommon.PlanTaskLLM:
-		ms = estMsPerLLmCall
+		ms = int64(cost.CalcLLMMsP90())
 	case chatCommon.PlanTaskCheck:
 		ms = estMsPerCheck
 	case chatCommon.PlanTaskMerge:
@@ -182,6 +198,19 @@ func estimateTaskMilliSecond(task chatCommon.PlanTask) int64 {
 	}
 
 	return ms
+}
+
+func contentionFactor(fanout int) float64 {
+	if fanout <= 1 {
+		return 1
+	}
+
+	factor := 1 + planContentionPerExtra*float64(fanout-1)
+	if factor > planContentionCeil {
+		factor = planContentionCeil
+	}
+
+	return factor
 }
 
 func ocrEnabled(task chatCommon.PlanTask) bool {

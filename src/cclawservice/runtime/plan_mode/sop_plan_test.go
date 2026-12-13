@@ -37,8 +37,8 @@ func npaOutline() []hCommon.SkillSOPStep {
 	}
 }
 
-func testArguments() PlanArguments {
-	args := DefaultPlanArguments()
+func testArguments() chatCommon.PlanArguments {
+	args := chatCommon.DefaultPlanArguments()
 	args.KnownTools = map[string]struct{}{
 		"npa_ingest": {}, "npa_extract_metrics": {}, "npa_save_report": {},
 	}
@@ -96,19 +96,25 @@ func TestBuildPlanExpandsSectionsAndMerge(t *testing.T) {
 
 // TestBuildPlanDepthAndWaves 深度链与波次(merge 必须在 save/verify 之前)。
 func TestBuildPlanDepthAndWaves(t *testing.T) {
-	plan, err := BuildPlanFromSkillSOPOutline("npa-report", npaOutline(), testSpec(), testArguments())
+	args := testArguments()
+	args.SequentialSections = true // 本用例验证串行链,必须显式打开(默认已改为并行)
+
+	plan, err := BuildPlanFromSkillSOPOutline("npa-report", npaOutline(), testSpec(), args)
 	if err != nil {
 		t.Fatalf("展开失败: %v", err)
 	}
 
-	byID := make(map[string]PlanTask, len(plan.Tasks))
+	byID := make(map[string]chatCommon.PlanTask, len(plan.Tasks))
 	for _, task := range plan.Tasks {
 		byID[task.ID] = task
 	}
 
+	// extract=2 而不是 1:条件任务 ingest_ocr(深度1)会重产 parsed_context,
+	// 消费方必须排在它之后,否则会在 OCR 出结果前读到旧材料
 	want := map[string]int{
 		"ingest":             0,
-		"extract":            1,
+		"ingest_ocr":         1,
+		"extract":            2,
 		"compose#basic_info": 2,
 		"compose#contracts":  3,
 		"compose#conclusion": 4,
@@ -139,10 +145,23 @@ func TestBuildPlanSequentialSectionsOff(t *testing.T) {
 		t.Fatalf("展开失败: %v", err)
 	}
 
+	// aggregator 章节(conclusion 等)是汇总位,必须依赖全部前序章节,因此天然低一层
 	for _, task := range plan.Tasks {
-		if task.Section != "" && task.Depth != 2 {
-			t.Fatalf("并行模式下章节应同层(depth=2), got %s depth=%d", task.ID, task.Depth)
+		if task.Section == "" {
+			continue
 		}
+
+		wantDepth := 2
+		if sectionAggregatorSections[task.Section] {
+			wantDepth = 3
+		}
+		if task.Depth != wantDepth {
+			t.Fatalf("并行模式章节深度不符, got %s section=%s depth=%d want=%d", task.ID, task.Section, task.Depth, wantDepth)
+		}
+	}
+
+	if plan.Waves != 7 {
+		t.Fatalf("waves want 7 got %d", plan.Waves)
 	}
 }
 
@@ -229,7 +248,7 @@ func TestNPAReportSkillSOPIsBuildable(t *testing.T) {
 		t.Fatalf("npa-report 的 sop-out-lines 不合规: %v", issues)
 	}
 
-	args := DefaultPlanArguments()
+	args := chatCommon.DefaultPlanArguments()
 	args.KnownTools = OutlineToolNames(fm)
 
 	plan, err := BuildPlanFromSkillSOPOutline("npa-report", fm.SOPOutLines, testSpec(), args)

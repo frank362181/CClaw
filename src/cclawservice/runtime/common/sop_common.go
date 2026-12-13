@@ -31,14 +31,15 @@ import (
 
 // 校验规则编号
 const (
-	RuleDupID          = "L1"
-	RuleDanglingNeed   = "L2"
-	RuleUnknownTool    = "L3"
-	RuleMissingField   = "L4"
-	RuleNoLLMStep      = "L5"
-	RuleNoDeliverable  = "L6"
-	RuleContractAbsent = "L7"
-	RuleReviewerField  = "L8"
+	RuleDupID             = "L1"
+	RuleDanglingNeed      = "L2"
+	RuleUnknownTool       = "L3"
+	RuleMissingField      = "L4"
+	RuleNoLLMStep         = "L5"
+	RuleNoDeliverable     = "L6"
+	RuleContractAbsent    = "L7"
+	RuleReviewerField     = "L8"
+	RuleLLMTaskNoProduces = "L9" // llm/check 任务必须有 produces
 )
 
 // 任务运行状态(与 t_turn_task.status 一致)
@@ -46,6 +47,7 @@ const (
 	StatusPending   = "pending"
 	StatusRunning   = "running"
 	StatusSucceeded = "succeeded"
+	StatusDegraded  = "degraded" // 表示升级失败,降级为占位
 	StatusFailed    = "failed"
 	StatusSkipped   = "skipped"  // M3′ 未实现的步骤(llm/check)
 	StatusBlocked   = "blocked"  // 上游产物缺失,本步无法执行
@@ -60,6 +62,7 @@ const (
 	PlanStatusApproved      = "approved"       // 审批通过(试运行模式下到此为止, 未执行)
 	PlanStatusRunning       = "running"
 	PlanStatusSucceeded     = "succeeded"
+	PlanStatusDegraded      = "degraded" // 跑完了,但是有步骤是占位内容,交付前要人工检查
 	PlanStatusFailed        = "failed"
 	PlanStatusCanceled      = "canceled"
 )
@@ -81,6 +84,7 @@ type PlanTask struct {
 	ID       string                  `json:"id"` // 计划内唯一:compose#basic_info
 	ParentID string                  `json:"parentId,omitempty"`
 	Section  string                  `json:"section,omitempty"` // 章节名
+	Title    string                  `json:"title,omitempty"`   // 给人看的步骤名(来自SKILL.md的title)
 	Kind     PlanTaskKind            `json:"kind"`
 	Action   string                  `json:"action"`          // tool名 / role名 / check集合名 / merge目标
 	Needs    []string                `json:"needs,omitempty"` // 依赖的产物名
@@ -154,9 +158,10 @@ type PlanRequest struct {
 	Spec      bizCommon.ISpec
 	Sink      IPlanEventSink
 
-	Tool    ISopToolInvoker // 工具执行器
-	LLM     ISopLLMInvoker  // llm 任务执行器
-	Checker ISOPChecker     // check任务执行器
+	Tool    ISopToolInvoker             // 工具执行器
+	LLM     ISopLLMInvoker              // llm 任务执行器
+	Checker bizCommon.ISOPChecker       // check任务执行器
+	Content bizCommon.ISopContentPolicy // 内容策略
 
 	ResumedState *PlanState // 断点续跑:非空则复用已有任务/产物
 	StartAt      time.Time
@@ -254,6 +259,7 @@ type PlanState struct {
 
 // ISopToolInvoker 执行一次工具调用,返回原始的JSON文本
 type ISopToolInvoker interface {
+	InvokeTask(ctx context.Context, negID, sessionId, taskId, toolName string, args map[string]string) (string, error)
 	// InvokeRaw 直接透传模型给的参数JSON
 	InvokeRaw(ctx context.Context, negID, sessionId, toolName, argsJson string) (string, error)
 
@@ -371,33 +377,4 @@ type NopLLMInvoker struct{}
 
 func (NopLLMInvoker) InvokeLLMTask(context.Context, LLMTaskRequest) (LLMTaskResponse, error) {
 	return LLMTaskResponse{}, nil
-}
-
-type CheckTaskRequest struct {
-	TurnID    string
-	SessionID string
-	NegID     string
-
-	TaskID    string
-	Checks    []string // SKILL.md 里声明的检查名
-	Materials map[string]bizCommon.Artifact
-	Spec      map[string]string // 协商确定的 spec(对账用)
-}
-
-// CheckTaskResponse 一条检验的结论
-type CheckTaskResponse struct {
-	Code   string
-	Detail string
-	Fail   bool // true=阻断(Gap.SeverityFail);false=仅展示
-	Passed bool // true=检查通过
-}
-
-type ISOPChecker interface {
-	RunCheck(ctx context.Context, req CheckTaskRequest) []CheckTaskResponse
-}
-
-type NopChecker struct{}
-
-func (NopChecker) RunCheck(context.Context, CheckTaskRequest) []CheckTaskResponse {
-	return nil
 }

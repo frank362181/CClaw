@@ -88,11 +88,18 @@ export const CHAT = {
 export const STATUS = {
     PREPARING: 'preparing',            // ChatStatusPreparing 解析任务/准备上下文
     THINKING: 'thinking',              // ChatStatusThinking  思考中（等首 token）
-    PLAN_PREVIEW: 'plan.preview',      // plan_mode_engine.go
-    PLAN_DAG: 'plan.dag',              // plan_mode_engine.go
-    PLAN_TARGETS: 'plan.targets',      // plan_mode_engine.go
+    PLAN_PREVIEW: 'plan.preview',      // plan_mode_engine.go   计划摘要（人读）
+    PLAN_DAG: 'plan.dag',              // plan_mode_engine.go   DAG（JSON 字符串）
+    PLAN_TARGETS: 'plan.targets',      // plan_mode_engine.go   执行目标（JSON 字符串）
     PLAN_NEGOTIATING: 'plan.negotiating', // plan_mode_engine.go
     PLAN_APPROVAL: 'plan.approval',    // chatting_service.go → OnPlanApproval
+    // 单步执行进度：negotiation_event_sink.go → OnTask
+    PLAN_TASK_RUNNING: 'plan.task.running',   // text = "<步骤名> 执行中..." 或心跳备注
+    PLAN_TASK_DONE: 'plan.task.done',         // text = "<步骤名> 完成 (3 / 12)"
+    // 完成但内容是占位符（生成失败已降级）：进度算完成，状态与文案必须与 done 区分，
+    // 否则用户看到"完成 + 校验：通过"却拿到缺章节的报告
+    PLAN_TASK_DEGRADED: 'plan.task.degraded', // text = "<步骤名> 降级 (3 / 12)"
+    PLAN_TASK_SKIPPED: 'plan.task.skipped',   // text = "<步骤名> 跳过"
 };
 
 /* ---------- SSE notice 事件的 code / level（common/constant.go） ---------- */
@@ -100,6 +107,10 @@ export const NOTICE = {
     TRUNCATED: 'truncated',                       // ChatNoticeTruncated    达到输出长度上限
     CONTENT_FILTER: 'content_filter',             // ChatNoticeContentFilter 内容安全拦截
     INCOMPLETE: 'incomplete',                     // ChatNoticeIncomplete   流中途中断
+    // 用户主动取消（拒绝审批/主动中断）/ 审批等待超时：都是正常流程，
+    // 与 incomplete（回答可能不完整）分开，避免把取消算成异常
+    CANCELED: 'canceled',                         // ChatNoticeCanceled     用户主动取消
+    APPROVAL_TIMEOUT: 'approval_timeout',         // ChatNoticeApprovalTimeout 审批超时自动取消
     NEGOTIATION_DEGRADE: 'negotiation_degrade',   // ChatNoticeNegotiationDegrade plan → simple
     CHAT_ERROR: 'chat_error',                     // ChatNoticeError        附加错误说明
     THINKING_TIMEOUT: 'thinking_timeout',         // ChatNoticeThinkingTimeout

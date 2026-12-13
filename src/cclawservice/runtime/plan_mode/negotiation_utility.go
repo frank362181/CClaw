@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"my.favorite/cclawservice/biz/npa"
+	bizCommon "my.favorite/cclawservice/biz/common"
 	hCommon "my.favorite/cclawservice/harness/common"
 	chatCommon "my.favorite/cclawservice/runtime/common"
 	pCommon "my.favorite/platformutility/common"
@@ -145,13 +145,21 @@ func NeedMoreInfoText(result NegotiationResponse) string {
 	}
 }
 
-func GetTaskLabel(task chatCommon.PlanTask) string {
-	if task.Section != pCommon.BlankString {
-		return npa.GetSectionTitle(task.Section)
+// GetTaskLabel 返回**给人看**的步骤名(UI/日志唯一取文案入口)
+func GetTaskLabel(content bizCommon.ISopContentPolicy, task chatCommon.PlanTask) string {
+	policy := bizCommon.GetContentPolicy(content)
+	if section := strings.TrimSpace(task.Section); section != pCommon.BlankString {
+		if title := policy.SectionTitle(section); title != pCommon.BlankString {
+			return title
+		}
 	}
 
-	if task.Action != pCommon.BlankString {
-		return task.Action
+	if title := strings.TrimSpace(task.Title); title != pCommon.BlankString {
+		return title
+	}
+
+	if action := strings.TrimSpace(task.Action); action != pCommon.BlankString {
+		return action
 	}
 
 	return task.ID

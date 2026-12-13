@@ -218,9 +218,9 @@ func ClassifyInterrupt(reqCtx, runCtx, streamCtx context.Context, err error) dat
 func FinishReasonNotice(finishReason string) (code, msg string) {
 	switch strings.TrimSpace(finishReason) {
 	case llmproto.FinishReasonLength:
-		return ChatNoticeTruncated, ConstChatNoticeTruncatedMsg
+		return ChatNoticeTruncated, ChatNoticeTruncatedMsg
 	case llmproto.FinishReasonContentFilter:
-		return ChatNoticeContentFilter, ConstChatNoticeContentFilterMsg
+		return ChatNoticeContentFilter, ChatNoticeContentFilterMsg
 	default:
 		return "", ""
 	}

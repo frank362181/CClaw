@@ -123,6 +123,15 @@ type TTurnTool struct {
 // TableName 显式声明表名。
 func (TTurnTool) TableName() string { return "t_turn_tool" }
 
+// SessionTurnTool 一轮中的工具调用(用来展现历史调用)
+type SessionTurnTool struct {
+	Seq      int    `json:"seq"`                // 轮内次序
+	ToolName string `json:"toolName"`           // 名称
+	CallTime int64  `json:"callTime,omitempty"` // 调用时间,unix
+	RespTime int64  `json:"respTime,omitempty"` // 返回时间,unix
+	ToolResp string `json:"toolResp,omitempty"` // 返回摘要
+}
+
 // SessionTurnView 轮次会话的视图
 type SessionTurnView struct {
 	TurnId            string          `json:"turnId"`            // 轮次主键
@@ -134,4 +143,8 @@ type SessionTurnView struct {
 	Question          string          `json:"question"`          // 提问正文
 	Answer            string          `json:"answer"`            // 回复正文
 	AnswerInterrupted bool            `json:"AnswerInterrupted"` // 是否被中断的标志
+
+	DurationMs int64 `json:"durationMs"` // 本轮端到端耗时
+
+	TurnTools []SessionTurnTool `json:"turnTools,omitempty"`
 }

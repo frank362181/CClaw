@@ -15,7 +15,7 @@
 import { getInitials, genId, escapeHtml, formatBytes } from '../utils/helper.js';
 import { State } from './state.js';
 import { API } from './api.js';
-import { CONFIG } from './config.js';
+import { CONFIG, estimateCost } from './config.js';
 
 /* ---------- 内容页定义 ----------
    npa：默认落地页（左内容 + 右聊天左右分栏）；
@@ -497,6 +497,10 @@ export const HomePage = {
         // 数据由 stream.js 在收到后端 usage 事件后 dispatch（window 级事件，跨组件解耦）。
         this._onTokenUsage = (e) => this.appendTokenUsage(e.detail);
         window.addEventListener('cclaw:token-usage', this._onTokenUsage);
+
+        // 耗时分解与 token 用量同一个 turnId：合并到「输出」面板同一行，形成"时间 × 成本"对照
+        this._onTurnTiming = (e) => this.attachTurnTiming(e.detail);
+        window.addEventListener('cclaw:turn-timing', this._onTurnTiming);
 
         // 默认展示首个菜单（我的工作台）
         this.selectMenu(DEFAULT_MENU);
@@ -1480,6 +1484,16 @@ export const HomePage = {
         return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     },
 
+    /** 毫秒 → 人读耗时（45s / 7m42s / 1h05m） */
+    _fmtDuration(ms) {
+        const total = Math.max(0, Math.round(Number(ms) || 0) / 1000);
+        if (total < 60) return `${Math.round(total)}s`;
+        const m = Math.floor(total / 60);
+        const sec = Math.round(total % 60);
+        if (m < 60) return sec ? `${m}m${String(sec).padStart(2, '0')}s` : `${m}m`;
+        return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
+    },
+
     /** 转义：agent/model 来自后端，仍然按文本渲染，避免注入 */
     _esc(text) {
         return String(text == null ? '' : text)
@@ -1498,8 +1512,14 @@ export const HomePage = {
         const body = rows.length
             ? rows.map((r) => {
                 const rateClass = r.rate >= 60 ? 'is-good' : (r.rate >= 20 ? 'is-mid' : 'is-low');
+                const durText = r.durationMs > 0 ? this._fmtDuration(r.durationMs) : '-';
+                const costTitle = r.costEnabled
+                    ? `按 env.js PRICING 估算：未命中 ${CONFIG.PRICING.inputPerM}/M · 缓存 ${CONFIG.PRICING.cachedPerM}/M · 输出 ${CONFIG.PRICING.outputPerM}/M`
+                    : '未配置单价（env.js PRICING），不显示费用';
                 return `<tr title="turnId: ${this._esc(r.turnId)}｜调用 ${r.calls} 次">
                 <td class="npa-usage-time">${this._formatUsageTime(r.at)}</td>
+                <td class="npa-usage-num" title="本轮端到端耗时（含审批等待）">${durText}</td>
+                <td class="npa-usage-num" title="${this._esc(costTitle)}">${this._esc(r.costText || '-')}</td>
                 <td class="npa-usage-agent" title="${this._esc(r.agent)}">${this._esc(r.agent)}</td>
                 <td class="npa-usage-model" title="${this._esc(r.model)}">${this._esc(r.model)}</td>
                 <td class="npa-usage-num">${r.prompt}</td>
@@ -1511,7 +1531,7 @@ export const HomePage = {
             </tr>`;
             }).join('')
             : `<tr class="npa-usage-empty">
-                <td colspan="9">暂无输出：每轮聊天结束后，这里会追加一行 token 用量。</td>
+                <td colspan="11">暂无输出：每轮聊天结束后，这里会追加一行 token 与耗时/费用。</td>
             </tr>`;
 
         // 列宽用 colgroup 固定（配合 CSS table-layout: fixed）——
@@ -1519,6 +1539,8 @@ export const HomePage = {
         return `<table class="npa-usage-table">
             <colgroup>
                 <col class="npa-usage-col-time" />
+                <col class="npa-usage-col-num" />
+                <col class="npa-usage-col-num" />
                 <col class="npa-usage-col-agent" />
                 <col class="npa-usage-col-model" />
                 <col class="npa-usage-col-num" />
@@ -1531,6 +1553,8 @@ export const HomePage = {
             <thead>
                 <tr>
                     <th title="本轮结束时间（YYYY-MM-DD HH:mm:ss）">时间</th>
+                    <th class="npa-usage-num" title="耗时：本轮端到端耗时（含协商/审批/模型/工具）">耗时</th>
+                    <th class="npa-usage-num" title="费用：按 env.js PRICING 的单价估算（真实计费以账单为准）">费用</th>
                     <th title="Agent：实际处理本轮的智能体">Agent</th>
                     <th title="Model：实际调用的模型名">Model</th>
                     <th class="npa-usage-num" title="输入（Prompt）：本轮发给模型的全部上下文 token＝系统提示＋历史对话＋工具定义＋本轮提问，所以通常远大于输出">输入</th>
@@ -1556,6 +1580,7 @@ export const HomePage = {
 
         const prompt = Number(usage.prompt) || 0;
         const cached = Math.min(Number(usage.cached) || 0, prompt);
+        const cost = estimateCost({ prompt, cached, miss: Number(usage.miss), completion: Number(usage.completion) });
         const row = {
             turnId: usage.turnId || '',
             at: Number(usage.at) || Math.floor(Date.now() / 1000),
@@ -1568,18 +1593,55 @@ export const HomePage = {
             rate: Number(usage.rate) || 0,
             total: Number(usage.total) || (prompt + (Number(usage.completion) || 0)),
             calls: Number(usage.calls) || 0,
+            cost: cost.amount,
+            costText: cost.text,
+            costEnabled: cost.enabled,
+            durationMs: 0, // 由 timing 事件补齐（可能先到或后到，见 attachTurnTiming）
         };
+
+        // timing 先到的情况：建行时回填
+        const pending = this._pendingTimings?.get(row.turnId);
+        if (pending) {
+            row.durationMs = pending;
+            this._pendingTimings.delete(row.turnId);
+        }
 
         this.tokenUsageRows.unshift(row);
         if (this.tokenUsageRows.length > TOKEN_USAGE_MAX_ROWS) {
             this.tokenUsageRows.length = TOKEN_USAGE_MAX_ROWS;
         }
 
-        // 只更新下框，避免整页重渲染（表格展开状态/滚动位置都不受影响）
+        this._refreshUsagePanel();
+    },
+
+    /**
+     * 接收一轮的耗时分解（由 stream.js 广播），合并到「输出」面板的同一行。
+     * 到达顺序不确定（timing 可能在 usage 之前），因此用 turnId 做后置合并：
+     * 先到 timing 时暂存，等 usage 建行后再回填。
+     * @param {{turnId?:string,totalMs?:number,approvalMs?:number,llmMs?:number,toolsMs?:number}} timing
+     */
+    attachTurnTiming(timing) {
+        const turnId = String(timing?.turnId || '');
+        if (!turnId) return;
+
+        if (!this._pendingTimings) this._pendingTimings = new Map();
+        const totalMs = Number(timing.totalMs) || 0;
+
+        const row = this.tokenUsageRows.find(r => r.turnId === turnId);
+        if (!row) {
+            this._pendingTimings.set(turnId, totalMs);
+            return;
+        }
+        row.durationMs = totalMs;
+        this._refreshUsagePanel();
+    },
+
+    /** 只重渲染下框，避免整页重渲染（表格展开状态/滚动位置不受影响） */
+    _refreshUsagePanel() {
         const host = this.comp?.query('#npaBottomFrameBody');
         const hint = this.comp?.query('.npa-pane-bottom-hint');
         if (host) host.innerHTML = this._renderTokenUsageHtml();
-        if (hint) hint.textContent = `最近 ${this.tokenUsageRows.length} 次对话 · 输入=Prompt，输出=Completion，命中率=缓存/输入`;
+        if (hint) hint.textContent = `最近 ${this.tokenUsageRows.length} 次对话 · 输入=Prompt，输出=Completion，命中率=缓存/输入 · 费用=按单价估算`;
     },
 
     openNpaCreate() {

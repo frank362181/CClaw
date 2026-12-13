@@ -14,6 +14,9 @@ type ToolEvent struct {
 	Seq    int
 	Name   string
 	Detail string
+
+	// 该工具调用属于计划中的哪一步(plan mode专用;简单模式下为空)
+	TaskID string
 }
 
 // IToolEventSink 执行器对 sink 的 **最小** 要求:只要能收工具事件。

@@ -125,6 +125,7 @@ func BuildPlanFromSkillSOPOutline(skillId string, sopSteps []hCommon.SkillSOPSte
 		planTask := chatCommon.PlanTask{
 			ID:          strings.TrimSpace(step.ID),
 			Kind:        kind,
+			Title:       strings.TrimSpace(step.Title),
 			Action:      getActionFromSkillSOP(kind, step),
 			Needs:       append([]string(nil), step.Needs...),
 			Produces:    strings.TrimSpace(step.Produces),
@@ -297,6 +298,7 @@ func buildMergeTasks(step hCommon.SkillSOPStep) (chatCommon.PlanTask, bool) {
 	merged := chatCommon.PlanTask{
 		ID:       parentID + chatCommon.MergeTaskIDSuffix,
 		ParentID: parentID,
+		Title:    getMergeTaskTitle(step.Title),
 		Kind:     chatCommon.PlanTaskMerge,
 		Action:   produces,
 		Needs:    needs,
@@ -315,6 +317,16 @@ func buildMergeTasks(step hCommon.SkillSOPStep) (chatCommon.PlanTask, bool) {
 
 var sectionAggregatorSections = map[string]bool{
 	"conclusion": true,
+}
+
+// getMergeTaskTitle 汇总任务的展示名:父步骤没有title时返回空,交由 GetTaskLabel 逐级回退
+func getMergeTaskTitle(parentTitle string) string {
+	title := strings.TrimSpace(parentTitle)
+	if title == pCommon.BlankString {
+		return pCommon.BlankString
+	}
+
+	return title + "（汇总）"
 }
 
 /** 把kind==llm的步骤按章节展开

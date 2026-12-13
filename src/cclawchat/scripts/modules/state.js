@@ -269,6 +269,45 @@ export const State = {
         return true;
     },
 
+    // 记录本轮的「耗时分解」（后端 TurnTiming → SSE timing 事件）。
+    // 仅内存：与 plan / toolLog 一致，执行痕迹不落 localStorage（刷新后不恢复）。
+    updateMessageTiming(convId, msgId, timing, { persist = false } = {}) {
+        const conv = this.conversations.find(c => c.id === convId);
+        const msg = conv?.messages.find(item => item.id === msgId);
+        if (!msg || !timing || typeof timing !== 'object') return false;
+
+        const ms = (v) => Math.max(0, Math.round(Number(v) || 0));
+        msg.timing = {
+            totalMs: ms(timing.totalMs),
+            queueMs: ms(timing.queueMs),
+            routeMs: ms(timing.routeMs),
+            skillMs: ms(timing.skillMs),
+            promptMs: ms(timing.promptMs),
+            negotiationMs: ms(timing.negotiationMs),
+            approvalMs: ms(timing.approvalMs),
+            llmMs: ms(timing.llmMs),
+            toolsMs: ms(timing.toolsMs),
+            rounds: Number(timing.rounds) || 0,
+            toolCalls: Number(timing.toolCalls) || 0,
+            failed: Boolean(timing.failed),
+        };
+        if (persist) this.save();
+        return true;
+    },
+
+    // 记录本轮的「执行计划」（plan.preview / plan.dag / plan.task.* 聚合）。
+    // 仅内存：与 toolLog / notices 一致，执行痕迹不落 localStorage（刷新后不恢复计划卡片）。
+    updateMessagePlan(convId, msgId, patch, { persist = false } = {}) {
+        const conv = this.conversations.find(c => c.id === convId);
+        const msg = conv?.messages.find(item => item.id === msgId);
+        if (!msg || !patch || typeof patch !== 'object') return false;
+
+        const base = (msg.plan && typeof msg.plan === 'object') ? msg.plan : {};
+        msg.plan = { ...base, ...patch };
+        if (persist) this.save();
+        return true;
+    },
+
     // 标记消息为“已中断”（用户点击中断按钮停止流式聊天）。
     // 持久化，便于重渲染/刷新后仍展示中断标记。
     markMessageInterrupted(convId, msgId) {

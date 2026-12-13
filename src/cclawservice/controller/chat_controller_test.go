@@ -66,10 +66,10 @@ func TestRespondChatError_GuardNoticeCodes(t *testing.T) {
 	if got := cCommon.ChatNoticeToolLoopGuard; got != "tool_loop_guard" {
 		t.Errorf("ChatNoticeToolLoopGuard = %q, want tool_loop_guard", got)
 	}
-	if cCommon.ConstChatNoticeToolLoopGuardWarnMsg == "" || cCommon.ConstChatNoticeToolLoopGuardStopMsg == "" {
+	if cCommon.ChatNoticeToolLoopGuardWarnMsg == "" || cCommon.ChatNoticeToolLoopGuardStopMsg == "" {
 		t.Error("守卫命中提示的两条话术(Warn/Stop)都不应为空")
 	}
-	if cCommon.ConstChatNoticeToolLoopGuardWarnMsg == cCommon.ConstChatNoticeToolLoopGuardStopMsg {
+	if cCommon.ChatNoticeToolLoopGuardWarnMsg == cCommon.ChatNoticeToolLoopGuardStopMsg {
 		t.Error("Warn 与 Stop 级的用户话术应可区分")
 	}
 }

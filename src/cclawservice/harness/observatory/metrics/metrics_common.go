@@ -12,6 +12,8 @@ import (
 
 // MetricLLMTTFSMs 指标度量项目名称
 const (
+	MetricLLMCallTotal        = "llm_call_total"
+	MetricTurnCompletedTotal  = "turn_completed_total"
 	MetricLLMTTFSMs           = "llm_ttfs_ms"
 	MetricLLMTotalMs          = "llm_total_ms"
 	MetricTurnTotalMs         = "turn_total_ms"

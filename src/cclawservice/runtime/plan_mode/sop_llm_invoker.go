@@ -2,7 +2,6 @@
 * SOP 计划里 llm/check任务在service侧实现
 *
 * - llm:用非流式一次性调用,把材料摘录拼进 user prompt
-* - check:委托biz/npa的确定性校验器
 **/
 
 package plan_mode
@@ -10,13 +9,9 @@ package plan_mode
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	bizCommon "my.favorite/cclawservice/biz/common"
-	"my.favorite/cclawservice/biz/npa"
-	"my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/common/llmproto"
 	"my.favorite/cclawservice/harness/security"
 	chatCommon "my.favorite/cclawservice/runtime/common"
@@ -25,28 +20,25 @@ import (
 )
 
 const (
-	// 校验用正文上限,不做内容裁剪
-	defaultSopCheckCorpusCapacity = 4_000_000
-
 	llmInvokeMaxAttempts = 2
 	llmInvokeMaxBudget   = 32768 // 保证重试时真的能拿到更大的budget预算
-	// 低于该字数且 finish=length，判定"正文没写完"，需要更大预算重生成
-	llmMinSectionRunes = 1200
 )
 
 type SopLLMInvoker struct {
 	turnState *chatCommon.TurnState
 	transport chatCommon.ITransportClient
+	content   bizCommon.ISopContentPolicy
 }
 
 var _ chatCommon.ISopLLMInvoker = (*SopLLMInvoker)(nil)
 
 var ZeroSopLLMInvokerResponse = chatCommon.LLMTaskResponse{}
 
-func NewSopLLMInvoker(turnState *chatCommon.TurnState, transport chatCommon.ITransportClient) *SopLLMInvoker {
+func NewSopLLMInvoker(turnState *chatCommon.TurnState, transport chatCommon.ITransportClient, content bizCommon.ISopContentPolicy) *SopLLMInvoker {
 	return &SopLLMInvoker{
 		turnState: turnState,
 		transport: transport,
+		content:   content,
 	}
 }
 
@@ -55,7 +47,14 @@ func (v *SopLLMInvoker) InvokeLLMTask(ctx context.Context, llmTaskReq chatCommon
 		return ZeroSopLLMInvokerResponse, nil
 	}
 
-	materials, used := npa.BuildSectionMaterialDigest(llmTaskReq.Section, llmTaskReq.Materials, llmTaskReq.Budget)
+	//materials, used := npa.BuildSectionMaterialDigest(llmTaskReq.Section, llmTaskReq.Materials, llmTaskReq.Budget)
+	materials, used := v.content.DigestMaterials(bizCommon.SopDigestRequest{
+		SkillID:   llmTaskReq.Role, // 兼容:调用方未传SkillID时为空,不影响摘要
+		Role:      llmTaskReq.Role,
+		Section:   llmTaskReq.Section,
+		Materials: llmTaskReq.Materials,
+		Budget:    llmTaskReq.Budget,
+	})
 	logging.LogInfoF("plan llm material scope: task=%s section=%s budget=%d used=%d",
 		llmTaskReq.TaskID, llmTaskReq.Section, llmTaskReq.Budget, used)
 
@@ -133,52 +132,51 @@ func (v *SopLLMInvoker) InvokeLLMTask(ctx context.Context, llmTaskReq chatCommon
 	return best, lastErr
 }
 
-// =============================== check 任务===========================
-
-type SopLLMChecker struct {
-	turnState *chatCommon.TurnState
-}
-
-var _ chatCommon.ISOPChecker = (*SopLLMChecker)(nil)
-
-func NewSopLLMChecker(turnState *chatCommon.TurnState) *SopLLMChecker {
-	return &SopLLMChecker{
-		turnState: turnState,
-	}
-}
-
-func (c *SopLLMChecker) RunCheck(ctx context.Context, req chatCommon.CheckTaskRequest) []chatCommon.CheckTaskResponse {
-	draft := materialRaw(req.Materials["draft"], 0)
-
-	metricsText := materialText(req.Materials["extracted_metrics"], 0)
-	parsedText := materialText(req.Materials["parsed_context"], 0)
-
-	metricsRaw := materialRaw(req.Materials["extracted_metrics"], 0)
-	parsedRaw := materialRaw(req.Materials["parsed_context"], 0)
-
-	checkResponses := npa.VerifyReport(npa.VerifyRequest{
-		Checks:      req.Checks,
-		Draft:       draft,
-		MetricsText: metricsText,
-		ParsedText:  parsedText,
-		MetricsJson: metricsRaw,
-		ParsedJson:  parsedRaw,
-		Spec:        req.Spec,
-	})
-
-	out := make([]chatCommon.CheckTaskResponse, 0, len(checkResponses))
-	for _, resp := range checkResponses {
-		out = append(out, chatCommon.CheckTaskResponse{
-			Code:   resp.Code,
-			Detail: resp.Detail,
-			Fail:   resp.Fail,
-			Passed: resp.Passed,
-		})
-	}
-
-	return out
-}
-
+// // =============================== check 任务===========================
+//
+//	type SopLLMChecker struct {
+//		turnState *chatCommon.TurnState
+//	}
+//
+// var _ bizCommon.ISOPChecker = (*SopLLMChecker)(nil)
+//
+//	func NewSopLLMChecker(turnState *chatCommon.TurnState) *SopLLMChecker {
+//		return &SopLLMChecker{
+//			turnState: turnState,
+//		}
+//	}
+//
+//	func (c *SopLLMChecker) RunCheck(ctx context.Context, req bizCommon.CheckTaskRequest) []bizCommon.CheckTaskResponse {
+//		draft := materialRaw(req.Materials["draft"], 0)
+//
+//		metricsText := materialText(req.Materials["extracted_metrics"], 0)
+//		parsedText := materialText(req.Materials["parsed_context"], 0)
+//
+//		metricsRaw := materialRaw(req.Materials["extracted_metrics"], 0)
+//		parsedRaw := materialRaw(req.Materials["parsed_context"], 0)
+//
+//		checkResponses := npa.VerifyReport(npa.VerifyRequest{
+//			Checks:      req.Checks,
+//			Draft:       draft,
+//			MetricsText: metricsText,
+//			ParsedText:  parsedText,
+//			MetricsJson: metricsRaw,
+//			ParsedJson:  parsedRaw,
+//			Spec:        req.Spec,
+//		})
+//
+//		out := make([]bizCommon.CheckTaskResponse, 0, len(checkResponses))
+//		for _, resp := range checkResponses {
+//			out = append(out, bizCommon.CheckTaskResponse{
+//				Code:   resp.Code,
+//				Detail: resp.Detail,
+//				Fail:   resp.Fail,
+//				Passed: resp.Passed,
+//			})
+//		}
+//
+//		return out
+//	}
 func needBiggerBudget(finish, content string) bool {
 	if !strings.EqualFold(finish, llmproto.FinishReasonLength) {
 		return false
@@ -200,41 +198,50 @@ func needBiggerBudget(finish, content string) bool {
 	return true
 }
 
-// 取单个产物的正文:text 直接用 context；file读取文件(JSON 递归抽取 content/text)
-func materialText(artifact bizCommon.Artifact, limit int) string {
-	raw := strings.TrimSpace(artifact.Context)
-	if raw == pCommon.BlankString && artifact.AbsolutePath != pCommon.BlankString {
-		data, err := os.ReadFile(artifact.AbsolutePath)
-		if err == nil {
-			if strings.EqualFold(filepath.Ext(artifact.AbsolutePath), ".json") {
-				raw = pCommon.FlattenJSONEx(data)
-			} else {
-				raw = string(data)
-			}
-		}
-	}
+//
+//// 取单个产物的正文:text 直接用 context；file读取文件(JSON 递归抽取 content/text)
+//func materialText(artifact bizCommon.Artifact, limit int) string {
+//	raw := strings.TrimSpace(artifact.Context)
+//	if raw == pCommon.BlankString && artifact.AbsolutePath != pCommon.BlankString {
+//		data, err := os.ReadFile(artifact.AbsolutePath)
+//		if err == nil {
+//			if strings.EqualFold(filepath.Ext(artifact.AbsolutePath), ".json") {
+//				raw = pCommon.FlattenJSONEx(data)
+//			} else {
+//				raw = string(data)
+//			}
+//		}
+//	}
+//
+//	if limit <= 0 || limit > defaultSopCheckCorpusCapacity {
+//		limit = defaultSopCheckCorpusCapacity
+//	}
+//
+//	if len([]rune(raw)) > limit {
+//		raw = pCommon.TruncateRunes(raw, limit, common.TruncatedMarker)
+//	}
+//
+//	return raw
+//}
+//
+//func materialRaw(artifact bizCommon.Artifact, limit int) string {
+//	raw := strings.TrimSpace(artifact.Context)
+//	if artifact.AbsolutePath != pCommon.BlankString {
+//		if data, err := os.ReadFile(artifact.AbsolutePath); err == nil {
+//			raw = string(data)
+//		}
+//	}
+//	if limit > 0 && len([]rune(raw)) > limit {
+//		raw = pCommon.TruncateRunes(raw, limit, common.TruncatedMarker)
+//	}
+//
+//	return raw
+//}
 
-	if limit <= 0 || limit > defaultSopCheckCorpusCapacity {
-		limit = defaultSopCheckCorpusCapacity
-	}
+type NopLLMInvoker struct{}
 
-	if len([]rune(raw)) > limit {
-		raw = pCommon.TruncateRunes(raw, limit, common.TruncatedMarker)
-	}
-
-	return raw
+func (NopLLMInvoker) InvokeLLMTask(context.Context, chatCommon.LLMTaskRequest) (chatCommon.LLMTaskResponse, error) {
+	return chatCommon.LLMTaskResponse{}, fmt.Errorf("技能未注册 LLM 执行器(ISopLLMInvoker),本步骤无法执行")
 }
 
-func materialRaw(artifact bizCommon.Artifact, limit int) string {
-	raw := strings.TrimSpace(artifact.Context)
-	if artifact.AbsolutePath != pCommon.BlankString {
-		if data, err := os.ReadFile(artifact.AbsolutePath); err == nil {
-			raw = string(data)
-		}
-	}
-	if limit > 0 && len([]rune(raw)) > limit {
-		raw = pCommon.TruncateRunes(raw, limit, common.TruncatedMarker)
-	}
-
-	return raw
-}
+var _ chatCommon.ISopLLMInvoker = NopLLMInvoker{}

@@ -43,19 +43,35 @@ func GetNpaBarriers() map[string]plan_mode.Barrie {
 	return npaBarriers
 }
 
-// TypeName 定义业务的名称
-type TypeName string
-
 const (
-	TypeNameNPA TypeName = "npa-report"
+	TypeNameNPA string = "npa-report"
 )
 
+// GetNegotiationSpec 返回协商的检查接口实现类
 func GetNegotiationSpec(skillId string, fm hCommon.SkillFrontMatter, chattingConfig config.ChatConfig, workRoot string) myCommon.INegotiationSpec {
 	switch strings.ToLower(strings.TrimSpace(skillId)) {
 	case string(TypeNameNPA):
 		return npa.NewNPANegotiationSpec(fm, chattingConfig.Negotiation.ProjectDir, workRoot)
 	default:
 		return nil
+	}
+}
+
+// GetSopPolicy 根据SKILL的名称返回业务扩展点的bundle
+func GetSopPolicy(skillID string) myCommon.SopPolicyBundle {
+	switch strings.ToLower(strings.TrimSpace(skillID)) {
+	case string(TypeNameNPA):
+		return myCommon.SopPolicyBundle{
+			Content:     npa.NewReportContentPolicy(),
+			PlanDisplay: npa.NewReportDisplayPolicy(),
+			Checker:     npa.NewReportChecker(),
+		}
+	default:
+		return myCommon.SopPolicyBundle{
+			Content:     myCommon.NopSopContentPolicy{},
+			PlanDisplay: myCommon.NopPlanDisplayPolicy{},
+			Checker:     myCommon.NopChecker{},
+		}
 	}
 }
 

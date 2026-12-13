@@ -111,7 +111,7 @@ func (t *SimpleChatBotRunner) Run(ctx context.Context, req chatCommon.TurnReques
 	// 5.会话建档
 	sess, jErr := t.journal.Begin(runCtx, turn)
 	if errors.Is(jErr, selfException.SessionOwnershipConflictKind) {
-		sink.OnNotice(cCommon.ChatNoticeNotRecorded, cCommon.ConstChatNoticeNotRecordedMsg)
+		sink.OnNotice(cCommon.ChatNoticeNotRecorded, cCommon.ChatNoticeNotRecordedMsg)
 	}
 	sink.OnJournal(jErr)
 	turn.Session = sess

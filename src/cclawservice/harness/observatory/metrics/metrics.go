@@ -242,6 +242,39 @@ func (repo *Metrics) Render() string {
 	return builder.String()
 }
 
+// Quantile 将同名指标合并后取分位值
+// 给 llm 调用一次大概要多久这里估算值提供参考依据,不需要知道 哪个model/provider
+func (repo *Metrics) Quantile(name string, q float64) (float64, bool) {
+	repo.lock.RLock()
+	seriesMap := repo.histograms[name]
+	series := make([]*HistogramSeries, 0, len(seriesMap))
+	for _, item := range seriesMap {
+		series = append(series, item)
+	}
+	repo.lock.RUnlock()
+
+	if len(series) == 0 {
+		return 0, false
+	}
+
+	buckets := series[0].buckets
+	counts := make([]int64, len(buckets))
+	var total int64
+	for _, item := range series {
+		if len(item.buckets) != len(buckets) {
+			continue
+		}
+
+		for i := range buckets {
+			counts[i] += item.bucketCounts[i].Load()
+		}
+
+		total += item.sampleCount.Load()
+	}
+
+	return quantileOfBuckets(buckets, counts, total, q)
+}
+
 // Snapshot 返回快照
 func (repo *Metrics) Snapshot() map[string]float64 {
 	repo.lock.RLock()
@@ -304,6 +337,46 @@ func (h *HistogramSeries) Observe(v float64) {
 
 	h.sampleSum.Add(ms)  // 所有观测值的总和
 	h.sampleCount.Add(1) // 观测的样本数
+}
+
+func (h *HistogramSeries) Quantile(q float64) (float64, bool) {
+	if h == nil {
+		return 0, false
+	}
+
+	counts := make([]int64, len(h.buckets))
+	for i := range h.buckets {
+		counts[i] = h.bucketCounts[i].Load()
+	}
+
+	return quantileOfBuckets(h.buckets, counts, h.sampleCount.Load(), q)
+}
+
+func quantileOfBuckets(buckets []float64, counts []int64, total int64, q float64) (float64, bool) {
+	if total <= 0 || len(buckets) == 0 {
+		return 0, false
+	}
+
+	if q <= 0 {
+		q = 0
+	}
+
+	if q > 1 {
+		q = 1
+	}
+
+	target := int64(math.Ceil(float64(total) * q))
+	if target < 1 {
+		target = 1
+	}
+
+	for i, bucket := range buckets {
+		if counts[i] >= target {
+			return bucket, true
+		}
+	}
+
+	return buckets[len(buckets)-1], true
 }
 
 func canonicalKey(labels Labels) (string, string) {

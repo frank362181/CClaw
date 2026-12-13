@@ -935,6 +935,31 @@ body {
     display: none;
 }
 
+/* 状态槽：只承载流程状态（思考中 / 计划预览 / 第 N 步执行中…），与正文槽完全分离。
+   - 正文一旦输出，状态槽由 JS 清空并 hidden，不会覆盖回答；
+   - [hidden] 必须显式写 display:none，否则会被下面的 display:flex 覆盖。 */
+.message.assistant .bubble .stream-status {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+}
+
+.message.assistant .bubble .stream-status[hidden] {
+    display: none;
+}
+
+.message.assistant .bubble .stream-status:not([hidden]):not(:empty) {
+    margin-bottom: 6px;
+}
+
+.message.assistant .bubble .stream-status .thinking-text {
+    min-width: 0;
+    overflow-wrap: anywhere; /* 计划预览等长文本允许折行，不撑破气泡 */
+}
+
 /* 内容开始前的 Agent 状态提示(拆解任务/思考/推理等) */
 .message.assistant .bubble .thinking-indicator {
     display: inline-block;
@@ -3409,6 +3434,606 @@ body {
  * 计划审批操作条(plan mode 审批闸门)
  * 后端在 SSE 下发 status=plan.approval 后阻塞等待 /api/chat/approve
  * ============================================================ */
+/* ========== 计划卡片（Plan Card） ==========
+   回答"干什么 / 要多久"：目标资产包、步骤与波次、材料规模、预计 tokens 与耗时、关键路径、条件步骤。
+   常驻节点，与状态槽/正文槽并列，不参与覆盖；折叠后只保留摘要。 */
+.plan-card {
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--color-border);
+    border-left: 3px solid var(--color-primary);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-page);
+    font-size: var(--font-size-xs);
+    color: var(--color-text-primary);
+}
+
+.plan-card__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.plan-card__icon {
+    flex: 0 0 auto;
+    line-height: 1;
+}
+
+.plan-card__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.plan-card__preview {
+    margin-top: 6px;
+    color: var(--color-text-secondary);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+/* 两行元信息：档案号/类型 + 规模与预算（替代原来的 chips 行与 preview 长句） */
+.plan-card__meta {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--color-text-secondary);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+.plan-card__meta-row {
+    font-variant-numeric: tabular-nums;
+}
+
+/* 估算口径说明：跟在"预计耗时 X–Y 分钟"后面，弱化到不抢注意力 */
+.plan-card__meta-note {
+    margin-left: 4px;
+    color: var(--color-text-muted);
+    font-size: 11px;
+    cursor: help;
+}
+
+/* 进度条：与上方两行等宽；轨道/填充同为矩形（等高、同一圆角），计数在条右侧 */
+.plan-card__progress {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.plan-bar {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 8px;
+    border-radius: 2px;
+    background: rgba(0, 0, 0, 0.08);
+    overflow: hidden;
+}
+
+.plan-bar__fill {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--color-primary);
+    transition: width var(--transition-normal);
+}
+
+.plan-bar__count {
+    flex: 0 0 auto;
+    color: var(--color-text-secondary);
+    font-size: 11px;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.plan-card__current {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 6px;
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
+}
+
+.plan-card__current-text {
+    min-width: 0;
+}
+
+/* 从开始执行到现在的墙钟耗时（"3m 35s"），固定在当前任务右侧 */
+.plan-elapsed {
+    flex: 0 0 auto;
+    margin-left: auto;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* 心跳备注（"生成中… (2m03s)"）：标题之外的小字，不抢占"当前：<步骤名>"的位置 */
+.plan-card__current-note {
+    margin-left: 8px;
+    color: var(--color-text-tertiary, var(--color-text-secondary));
+    font-size: 12px;
+    opacity: 0.8;
+    font-variant-numeric: tabular-nums;
+}
+
+.plan-card__warnings {
+    margin: 8px 0 0;
+    padding-left: 18px;
+    color: #B26A00;
+    line-height: 1.6;
+}
+
+.plan-card__warnings li {
+    overflow-wrap: anywhere;
+}
+
+.plan-card__body {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--color-border);
+}
+
+/* ---------- 列表视图：按列对齐的步骤表 ----------
+   步骤 / 类型 / 预计 / 实际 / 修复 / 工具 / 状态 / 关键路径
+   「第 N 步」保留为波次分组行（通栏），状态列紧邻关键路径列左侧 */
+.plan-steps-wrap {
+    overflow-x: auto;
+}
+
+.plan-card {
+    /* 计划卡内含表格，需要"由容器决定列宽"而不是"由内容决定容器宽"，
+       否则表格按内容收缩，步骤名会被挤到十几 px */
+    width: 100%;
+    box-sizing: border-box;
+}
+
+/* 含计划卡的消息行占满可用宽度（默认按内容收缩），气泡再撑满整行：
+   表格的列宽必须有稳定参照系，否则会被内容反过来压窄。
+   内边距同时收紧 —— 表格式列表对横向空间最敏感 */
+.message.assistant:has(.plan-card) {
+    align-self: stretch;
+}
+
+.message.assistant:has(.plan-card) .bubble {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: var(--space-sm) 10px;
+}
+
+.message.assistant:has(.plan-card) .plan-card {
+    padding: 8px 8px;
+}
+
+.plan-steps {
+    width: 100%;
+    table-layout: fixed;   /* 固定列宽：内容从"-"变成"2m59s"时列不会跳动 */
+    border-collapse: collapse;
+    font-size: 11px;
+    line-height: 1.7;
+}
+
+.plan-steps th,
+.plan-steps td {
+    padding: 1px 4px;
+    text-align: left;
+    vertical-align: baseline;
+    border: 0;
+}
+
+.plan-steps thead th {
+    padding-bottom: 3px;
+    border-bottom: 1px solid var(--color-border);
+    color: var(--color-text-muted);
+    font-weight: 600;
+}
+
+/* 列宽：步骤列吃掉剩余空间，其余按内容定宽（气泡窄，数值列尽量紧凑） */
+.plan-steps__th-label { width: auto; }
+.plan-steps__th-kind { width: 34px; }
+.plan-steps__th-num { width: 44px; text-align: right; }
+.plan-steps__th-state { width: 20px; text-align: center; }
+.plan-steps__th-critical { width: 20px; text-align: center; }
+
+/* 状态灯（实心圆点）：完成=蓝、执行中=绿；失败/阻塞/跳过按语义区分 */
+.plan-steps .plan-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    vertical-align: middle;
+}
+
+.plan-steps .plan-dot.is-done { background: #2F6FEB; }
+.plan-steps .plan-dot.is-running { background: #2F9E5B; }
+.plan-steps .plan-dot.is-failed { background: #C0392B; }
+.plan-steps .plan-dot.is-blocked,
+.plan-steps .plan-dot.is-degraded { background: #E0A03A; }
+.plan-steps .plan-dot.is-skipped { background: #B9BEC7; }
+
+/* 注意：必须带上 .plan-steps 前缀，否则被上面的 `.plan-steps td` 覆盖 */
+.plan-steps .plan-step__label {
+    color: var(--color-text-primary);
+    overflow-wrap: anywhere;
+}
+
+.plan-steps .plan-step__kind {
+    color: var(--color-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.plan-steps .plan-step__num {
+    text-align: right;
+    color: var(--color-text-secondary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.plan-steps .plan-step__state {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.plan-steps .plan-step__critical {
+    text-align: center;
+    color: var(--color-primary);
+    font-weight: 600;
+}
+
+/* 步骤名后缀的小标记：修复轮次 / 工具次数 / 条件 */
+.plan-step__cond,
+.plan-step__mark {
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: var(--radius-full);
+    font-size: 10px;
+    white-space: nowrap;
+}
+
+.plan-step__cond {
+    border: 1px solid #E8C07A;
+    color: #B26A00;
+}
+
+.plan-step__mark {
+    border: 1px solid var(--color-border);
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 波次分组行：不参与列对齐的视觉干扰，只作为分隔标题 */
+.plan-wave-row td {
+    padding-top: 8px;
+    padding-bottom: 2px;
+}
+
+.plan-wave-title {
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+}
+
+/* 行态着色：只让"步骤名"这个主信息承载状态语义，其余列保持中性 */
+.plan-step.is-done .plan-step__label {
+    color: var(--color-text-secondary);
+}
+
+.plan-step.is-failed .plan-step__label,
+.plan-step.is-blocked .plan-step__label {
+    color: #C0392B;
+}
+
+.plan-step.is-degraded .plan-step__label {
+    color: #B26A00;
+}
+
+.plan-step.is-skipped .plan-step__label {
+    color: var(--color-text-muted);
+    text-decoration: line-through;
+}
+
+.plan-card__body[hidden] {
+    display: none;
+}
+
+/* ---------- 视图切换 / 导出（P2：依赖图 + 审计表） ---------- */
+.plan-card__toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--color-border);
+}
+
+.plan-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+}
+
+/* 视图切换：常规链接样式（无边框、无底色），当前项加下划线 */
+.plan-link {
+    color: var(--color-primary);
+    font-size: var(--font-size-xs);
+    line-height: 18px;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+}
+
+.plan-link:hover {
+    color: var(--color-primary-hover, var(--color-primary));
+    text-decoration-thickness: 2px;
+}
+
+.plan-link.is-active {
+    color: var(--color-text-primary);
+    font-weight: 600;
+    text-decoration-thickness: 2px;
+}
+
+.plan-link-sep {
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+}
+
+/* ---------- 节点运行态（P1：结构化 plan.task） ---------- */
+.plan-node-state {
+    padding: 0 6px;
+    border-radius: var(--radius-full);
+    font-size: 11px;
+    line-height: 16px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-white);
+    color: var(--color-text-muted);
+}
+
+.plan-node-state.is-running {
+    color: var(--color-primary);
+    border-color: var(--color-primary);
+}
+
+.plan-node-state.is-done {
+    color: #1E874B;
+    border-color: #A7D9BC;
+    background: #F2FBF5;
+}
+
+.plan-node-state.is-failed {
+    color: #C0392B;
+    border-color: #E7B4AE;
+    background: #FDF3F2;
+}
+
+/* 降级：步骤跑完了但内容是占位符（需人工补写）。颜色比"阻塞"更醒目，
+   因为它看起来像成功、实际交付不可用 */
+.plan-node-state.is-degraded {
+    color: #B26A00;
+    border-color: #E8C07A;
+    background: #FFF4E0;
+    font-weight: 600;
+}
+
+.plan-node-state.is-skipped {
+    color: var(--color-text-muted);
+    background: rgba(0, 0, 0, 0.03);
+}
+
+.plan-node-state.is-blocked {
+    color: #B26A00;
+    border-color: #E8C07A;
+    background: #FFF9EE;
+}
+
+/* ---------- 依赖图（内联 SVG，无第三方库） ---------- */
+.plan-graph-wrap {
+    overflow: auto;
+    max-height: 320px;
+    padding: 4px;
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-white);
+    border: 1px solid var(--color-border);
+}
+
+.plan-graph {
+    display: block;
+    min-width: 100%;
+}
+
+.plan-graph-edge {
+    fill: none;
+    stroke: var(--color-border);
+    stroke-width: 1.2;
+}
+
+.plan-graph-edge.is-critical {
+    stroke: var(--color-primary);
+    stroke-width: 1.8;
+    opacity: 0.75;
+}
+
+.plan-graph-node rect {
+    fill: var(--color-bg-white);
+    stroke: var(--color-border);
+    stroke-width: 1;
+}
+
+.plan-graph-node text {
+    font-size: 11px;
+    fill: var(--color-text-primary);
+}
+
+.plan-graph-node.is-critical rect {
+    stroke: var(--color-primary);
+    stroke-width: 1.6;
+}
+
+/* 运行中：保持原样式（主色浅底 + 主色描边），与"已完成/未开始"区分 */
+.plan-graph-node.is-running rect {
+    fill: var(--color-primary-light);
+    stroke: var(--color-primary);
+}
+
+/* 已完成：绿色框 */
+.plan-graph-node.is-done rect {
+    fill: #E4F6EB;
+    stroke: #2F9E5B;
+    stroke-width: 1.2;
+}
+
+.plan-graph-node.is-done text {
+    fill: #1D6B3F;
+}
+
+/* 未开始/其它：白底（默认规则已是 white，这里显式声明以对齐需求） */
+.plan-graph-node.is-failed rect {
+    fill: #FDF3F2;
+    stroke: #E7B4AE;
+}
+
+.plan-graph-node.is-skipped rect {
+    fill: rgba(0, 0, 0, 0.03);
+    stroke: var(--color-border);
+    stroke-dasharray: 3 2;
+}
+
+.plan-graph-node.is-skipped text {
+    fill: var(--color-text-muted);
+}
+
+.plan-graph-node.is-blocked rect {
+    fill: #FFF9EE;
+    stroke: #E8C07A;
+}
+
+/* 降级：与列表徽标同一套琥珀色，保持两种视图的语义一致 */
+.plan-graph-node.is-degraded rect {
+    fill: #FFF4E0;
+    stroke: #D98E00;
+    stroke-width: 1.2;
+}
+
+.plan-graph-node.is-degraded text {
+    fill: #8A5300;
+}
+
+/* ---------- 审计表格 / 多目标对比 ---------- */
+.plan-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-white);
+}
+
+.plan-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.plan-table th,
+.plan-table td {
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--color-border);
+    text-align: left;
+    font-weight: 400;
+}
+
+.plan-table th {
+    position: sticky;
+    top: 0;
+    background: var(--color-bg-page);
+    color: var(--color-text-secondary);
+    font-weight: 600;
+    z-index: 1;
+}
+
+.plan-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.plan-table tbody tr:hover td {
+    background: rgba(0, 0, 0, 0.02);
+}
+
+.plan-table__idx {
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.plan-table__mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    color: var(--color-text-secondary);
+}
+
+.plan-targets {
+    margin-top: 10px;
+}
+
+/* ---------- 历史轮次页脚：时间 / 耗时 / 工具次数 ---------- */
+.turn-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 10px;
+}
+
+.turn-meta__duration,
+.turn-meta__tools {
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.plan-card__footer:empty {
+    display: none;
+}
+
+/* ========== 本轮耗时统计（timing 事件） ==========
+   与计划卡片的"预计耗时"互补：显示实际总耗时与各阶段分解。
+   放在卡片正下方（无卡片时作气泡页脚），弱化样式，不与正文抢注意力。 */
+.turn-timing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px;
+    margin-bottom: 8px;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.6;
+}
+
+.turn-timing__total {
+    color: var(--color-text-secondary);
+    font-weight: 600;
+}
+
+.turn-timing__sep {
+    color: var(--color-border);
+}
+
+.turn-timing__detail {
+    overflow-wrap: anywhere;
+}
+
+.turn-timing.is-failed .turn-timing__total {
+    color: #C0392B;
+}
+
 .plan-approval {
     display: flex;
     align-items: center;

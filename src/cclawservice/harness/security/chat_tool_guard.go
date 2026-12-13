@@ -96,10 +96,10 @@ func (g *TurnLoopGuard) ApplyLoopGuard(toolName, toolArgs string, resultOK bool,
 // GetLoopGuardLevelMsg 按照判定级别选用户的话术：提醒/停止重试
 func GetLoopGuardLevelMsg(level LoopGuardLevel) string {
 	if level == LoopLevelStop {
-		return cCommon.ConstChatNoticeToolLoopGuardStopMsg
+		return cCommon.ChatNoticeToolLoopGuardStopMsg
 	}
 
-	return cCommon.ConstChatNoticeToolLoopGuardWarnMsg
+	return cCommon.ChatNoticeToolLoopGuardWarnMsg
 }
 
 // ToolResultWithHint 组装回填给模型的工具结果:命中的提示追加在原始结果之后,

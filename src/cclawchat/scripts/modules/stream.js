@@ -1,6 +1,6 @@
 import { API } from './api.js';
 import { State } from './state.js';
-import { ChatPage } from './chat.js?v=20261210g';
+import { ChatPage } from './chat.js?v=20261213k';
 import { genId } from '../utils/helper.js';
 import { STATUS } from './codes.js';
 
@@ -93,6 +93,10 @@ export const StreamEngine = {
                 State.updateMessageStatus(convId, msgId, request.statusText);
                 ChatPage.updateStreamingStatus(msgId, status?.text);
 
+                // 计划类事件另外沉淀成「计划卡片」（preview/DAG/单步进度），
+                // 状态槽只负责瞬时文案，卡片负责"干什么、要多久"的常驻视图。
+                ChatPage.applyPlanStatus(msgId, status);
+
                 // 计划待审批:在气泡内渲染"执行 / 取消"。
                 // 注意不能在这里结束流 —— 用户点"执行"后,同一个 SSE 连接会继续推送执行事件。
                 // 状态码取自后端 OnPlanApproval 下发的 plan.approval（见 codes.js STATUS）
@@ -127,6 +131,23 @@ export const StreamEngine = {
                         detail: { ...usage, turnId: usage?.turnId || turnId, convId },
                     }));
                 } catch (_) { /* 面板不存在/环境不支持时忽略 */ }
+            },
+            timing => {
+                // 本轮耗时分解(TurnTiming):在计划卡片下方显示"总耗时 | 协商/审批/模型/工具"，
+                // 与卡片的"预计耗时"互补 —— 预计 vs 实际。
+                // 同时广播给「输出」面板：与 token 用量按 turnId 合并成"时间 × 成本"一行。
+                if (!isCurrent()) return;
+                ChatPage.updateMessageTiming(msgId, timing);
+                try {
+                    window.dispatchEvent(new CustomEvent('cclaw:turn-timing', {
+                        detail: { ...timing, turnId, convId },
+                    }));
+                } catch (_) { /* 面板不存在/环境不支持时忽略 */ }
+            },
+            planTask => {
+                // 结构化单步事件(plan.task):驱动步骤时间线/依赖图/审计表的状态与产物。
+                if (!isCurrent()) return;
+                ChatPage.applyPlanTask(msgId, planTask);
             },
         );
         return { msgId, cancel: () => this.cancel(turnId) };

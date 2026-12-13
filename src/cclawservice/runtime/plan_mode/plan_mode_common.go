@@ -147,7 +147,8 @@ type PlanModeEngineInput struct {
 	Sink    cCommon.ISink
 	Tool    chatCommon.ISopToolInvoker // 由service层的NewSOPTurnToolInvoker创建注入
 	LLM     chatCommon.ISopLLMInvoker
-	Checker chatCommon.ISOPChecker
+	Checker bizCommon.ISOPChecker
+	Content bizCommon.ISopContentPolicy // 内容策略：材料摘要/标题/指令
 
 	StartAt time.Time
 }

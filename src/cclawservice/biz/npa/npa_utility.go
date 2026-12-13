@@ -186,6 +186,15 @@ func parseJSONFields(text string) map[string]string {
 }
 
 func checkSectionComplete(draft string) VerifyFinding {
+	//先查降级占位符
+	if offsets := findDegradedSection(draft); len(offsets) > 0 {
+		return VerifyFinding{
+			Code:   "section_complete",
+			Detail: "有 " + strconv.Itoa(len(offsets)) + " 段是降级占位符，交付前必须人工补写：" + strings.Join(offsets, "、"),
+			Fail:   true,
+		}
+	}
+
 	missing := make([]string, 0, len(sectionTitles))
 	for _, title := range sectionTitles {
 		if !strings.Contains(draft, title) {
@@ -324,6 +333,33 @@ func checkMaterialsConsistent(req VerifyRequest) VerifyFinding {
 	return VerifyFinding{Code: "materials_consistent", Detail: "材料份数一致：" + strconv.Itoa(files) + " 份", Passed: true}
 }
 
+// 返回降级占位符所在的章节标题,用于告警文案
+func findDegradedSection(draft string) []string {
+	if !strings.Contains(draft, common.DegradedSectionMarker) {
+		return nil
+	}
+
+	lines := strings.Split(draft, "\n")
+	found := make([]string, 0, 4)
+	lastTitle := ""
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			lastTitle = strings.TrimLeft(trimmed, "# ")
+		}
+
+		if strings.Contains(trimmed, common.DegradedSectionMarker) {
+			if lastTitle == common.BizBlankString {
+				lastTitle = trimmed
+			}
+
+			found = append(found, lastTitle)
+		}
+	}
+
+	return found
+}
+
 func isSectionHeadingLine(line, section string) bool {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
@@ -381,29 +417,4 @@ func sectionHeadingAliases(section string) []string {
 	}
 
 	return aliases
-}
-
-// materialText 取单个产物的正文:text 直接用 context；file读取文件(JSON 递归抽取 content/text)
-func materialText(artifact common.Artifact, limit int) string {
-	raw := strings.TrimSpace(artifact.Context)
-	if raw == "" && artifact.AbsolutePath != "" {
-		data, err := os.ReadFile(artifact.AbsolutePath)
-		if err == nil {
-			if strings.EqualFold(filepath.Ext(artifact.AbsolutePath), ".json") {
-				raw = pCommon.FlattenJSONEx(data)
-			} else {
-				raw = string(data)
-			}
-		}
-	}
-
-	if limit > 0 && len([]rune(raw)) > limit {
-		raw = pCommon.TruncateRunes(raw, limit, common.TruncatedMarker)
-	}
-
-	if len([]rune(raw)) > defaultSopLLMFileCapacity {
-		raw = pCommon.TruncateRunes(raw, defaultSopLLMFileCapacity, common.TruncatedMarker)
-	}
-
-	return raw
 }

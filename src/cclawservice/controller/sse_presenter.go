@@ -176,12 +176,16 @@ func (p *SSEPresenter) OnTool(evt cCommon.ToolEvent) {
 	}
 	p.lock.Unlock()
 
-	p.emit("tool", gin.H{
+	payload := gin.H{
 		"phase":  evt.Phase,
 		"seq":    evt.Seq,
 		"name":   evt.Name,
 		"detail": evt.Detail,
-	})
+	}
+	if evt.TaskID != pCommon.BlankString {
+		payload["taskId"] = evt.TaskID
+	}
+	p.emit("tool", payload)
 }
 
 func (p *SSEPresenter) OnNotice(code, message string) {
@@ -198,6 +202,21 @@ func (p *SSEPresenter) OnJournal(err error) {
 }
 
 func (p *SSEPresenter) OnFinishReason(reason string) {
+}
+
+func (p *SSEPresenter) OnTiming(timing cCommon.TurnTimingView) {
+	p.emit("timing", gin.H{
+		"time": timing,
+	})
+}
+
+// OnPlanTask 下发结构化的计划单步事件
+func (p *SSEPresenter) OnPlanTask(event cCommon.PlanTaskEvent) {
+	p.lock.Lock()
+	p.lastProgressAt = pCommon.GetDatetimeUtilityInstance().GetNow()
+	p.lock.Unlock()
+
+	p.emit("plan.task", event)
 }
 
 func (p *SSEPresenter) Done() {
@@ -240,7 +259,7 @@ func (p *SSEPresenter) Fail(err error) {
 	case streamed:
 		p.emit("notice", gin.H{
 			"code": cCommon.ChatNoticeIncomplete,
-			"msg":  cCommon.ConstChatNoticeIncompleteMsg,
+			"msg":  cCommon.ChatNoticeIncompleteMsg,
 		})
 
 		// 必须显式提醒用户错误(欠费/密钥无效/内容合规/超时等)：
@@ -349,7 +368,7 @@ func (p *SSEPresenter) abortStalled(stalled time.Duration, runningTools int) {
 
 	p.emit("notice", gin.H{
 		"code":  cCommon.ChatNoticeThinkingTimeout,
-		"msg":   cCommon.ConstChatNoticeThinkingTimeoutMsg,
+		"msg":   cCommon.ChatNoticeTimeoutMsg,
 		"level": cCommon.ChatNoticeLevelError,
 	})
 
@@ -442,3 +461,5 @@ func (p *SSEPresenter) heartbeatLoop(ctx context.Context, interval time.Duration
 var _ cCommon.ISink = (*SSEPresenter)(nil)
 var _ cCommon.IApprovalAwareSink = (*SSEPresenter)(nil)
 var _ cCommon.IPlanApprovalSink = (*SSEPresenter)(nil)
+var _ cCommon.ITimingAwareSink = (*SSEPresenter)(nil)
+var _ cCommon.IPlanTaskSink = (*SSEPresenter)(nil)

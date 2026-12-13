@@ -241,7 +241,7 @@ func OnLlmTiming(ctx context.Context, llm dataobject.TLlm, stream bool, lastToke
 	}
 
 	metricsRepo := metrics.GetMetricsRepo()
-	metricsRepo.Counter("llm_call_total", metrics.Labels{
+	metricsRepo.Counter(metrics.MetricLLMCallTotal, metrics.Labels{
 		"provider": llm.ProviderId,
 		"model":    llm.GetModelName(),
 		"stream":   strconv.FormatBool(stream),
@@ -253,7 +253,7 @@ func OnLlmTiming(ctx context.Context, llm dataobject.TLlm, stream bool, lastToke
 		"provider": llm.ProviderId,
 		"model":    llm.GetModelName(),
 	}).Observe(float64(timing.TtftMs))
-	metricsRepo.Histogram("llm_total_ms", metrics.Labels{
+	metricsRepo.Histogram(metrics.MetricLLMTotalMs, metrics.Labels{
 		"provider": llm.ProviderId,
 		"model":    llm.GetModelName(),
 	}).Observe(float64(timing.TotalMs))
@@ -283,13 +283,13 @@ func OnTurnTiming(ctx context.Context, turnTiming TurnTiming, turnStart time.Tim
 	}
 
 	metricsRepo := metrics.GetMetricsRepo()
-	metricsRepo.Counter("turn_completed_total", metrics.Labels{
+	metricsRepo.Counter(metrics.MetricTurnCompletedTotal, metrics.Labels{
 		"result": result,
 		"agent":  AgentFrom(ctx),
 		"mode":   ModeFrom(ctx),
 	}).Inc()
 
-	metricsRepo.Histogram("turn_total_ms", metrics.Labels{"result": result, "mode": ModeFrom(ctx)}).Observe(float64(turnTiming.TotalMs))
+	metricsRepo.Histogram(metrics.MetricTurnTotalMs, metrics.Labels{"result": result, "mode": ModeFrom(ctx)}).Observe(float64(turnTiming.TotalMs))
 
 	reportTurnTiming(ctx, turnTiming, observatoryInstance.onTurnTiming)
 }

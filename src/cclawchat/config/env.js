@@ -30,4 +30,15 @@ export const ENV = {
 
     // 是否开启调试日志
     DEBUG: true,
+
+    // ===== 成本折算（P3）：按模型官方价目表填写，单位 = 元 / 百万 tokens =====
+    // 说明：这里只做"展示层估算"，真实计费以账单为准。留空或 0 则不显示费用。
+    // 同一套价格对所有模型生效；如需按模型分别配置，把 PRICING 改成 { 模型名: {…} } 并在
+    // config.js 的 resolvePricing() 里加一层查表即可。
+    PRICING: {
+        currency: '¥',
+        inputPerM: 2.0,      // 输入（未命中缓存）单价
+        cachedPerM: 0.5,     // 输入（前缀缓存命中）单价
+        outputPerM: 8.0,     // 输出单价
+    },
 };

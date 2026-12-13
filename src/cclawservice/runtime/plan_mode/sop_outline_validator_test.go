@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	hCommon "my.favorite/cclawservice/harness/common"
+	chatCommon "my.favorite/cclawservice/runtime/common"
 )
 
 // 常量别名:让用例里只写 SOPStepKindTool 而不必每处都带 hCommon. 前缀。
@@ -12,6 +13,18 @@ const (
 	SOPStepKindTool  = hCommon.SOPStepKindTool
 	SOPStepKindLLM   = hCommon.SOPStepKindLLM
 	SOPStepKindCheck = hCommon.SOPStepKindCheck
+)
+
+// 校验规则编号已迁到 runtime/common(SOP 契约),这里用别名保持用例可读。
+const (
+	RuleDupID          = chatCommon.RuleDupID
+	RuleDanglingNeed   = chatCommon.RuleDanglingNeed
+	RuleUnknownTool    = chatCommon.RuleUnknownTool
+	RuleMissingField   = chatCommon.RuleMissingField
+	RuleNoLLMStep      = chatCommon.RuleNoLLMStep
+	RuleNoDeliverable  = chatCommon.RuleNoDeliverable
+	RuleContractAbsent = chatCommon.RuleContractAbsent
+	RuleReviewerField  = chatCommon.RuleReviewerField
 )
 
 // step 构造一个 SOP 步骤,便于用例里只写关心的字段。

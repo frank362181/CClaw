@@ -1,5 +1,5 @@
 /**
-* 计划成本估算 -> token / 耗时增量
+* 计划成本估算 -> token
 *
 * 设计边界:
 * - 只做"协商和计划阶段"的估算,不追求精确;审批页给的是一个可解释的量级;
@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"my.favorite/cclawservice/harness/observatory/metrics"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -34,6 +35,10 @@ const (
 	// 扫描条数与扫描深度的上限
 	defaultMaterialScanLimit = 500
 	defaultMaterialScanDepth = 4
+
+	estMsPerLLmCall      = 60000
+	estLLmLatencyFloorMs = 15000  // 单次LLM调用耗时地板值
+	estLLmLatencyCeilMs  = 300000 //单次LLM调用耗时天花板值
 )
 
 // PlanPayload  计划规模:只服务预算与canDelegate
@@ -170,4 +175,22 @@ func EstimateMaterialLatency(scale MaterialScaleSnapshot, perFileTimeout time.Du
 	}
 
 	return time.Duration(float64(scale.Files) * float64(perFileTimeout) * 0.6)
+}
+
+// CalcLLMMsP90 取最近的观察到的LLM单次调用的耗时P90(毫秒)
+func CalcLLMMsP90() float64 {
+	p90, ok := metrics.GetMetricsRepo().Quantile(metrics.MetricLLMTotalMs, 0.9)
+	if !ok || p90 <= 0 {
+		return float64(estMsPerLLmCall)
+	}
+
+	if p90 < estLLmLatencyFloorMs {
+		p90 = estLLmLatencyFloorMs
+	}
+
+	if p90 > estLLmLatencyCeilMs {
+		p90 = estLLmLatencyCeilMs
+	}
+
+	return p90
 }

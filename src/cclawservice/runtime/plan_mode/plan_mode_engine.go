@@ -121,6 +121,7 @@ func (engine *PlanModeEngine) Run(ctx context.Context, engineInput PlanModeEngin
 		sink = cCommon.NopSink{}
 	}
 
+	content := bizCommon.GetContentPolicy(engineInput.Content)
 	runner := NewSopChatBotRunner(SopChatBotParams{
 		ConGate:    engine.conGate,
 		Sink:       sink,
@@ -130,6 +131,7 @@ func (engine *PlanModeEngine) Run(ctx context.Context, engineInput PlanModeEngin
 
 		LLM:     engineInput.LLM,
 		Checker: engineInput.Checker,
+		Content: content,
 	})
 
 	ctx = observatory.WithStage(ctx, observatory.StageExecution) // 添加阶段标识
@@ -139,10 +141,11 @@ func (engine *PlanModeEngine) Run(ctx context.Context, engineInput PlanModeEngin
 		SessionID:    engineInput.SessionID,
 		PlanMem:      engineInput.Plan,
 		Spec:         engineInput.Spec,
-		Sink:         NewNegotiationEventSink(sink, len(engineInput.Plan.Tasks)),
+		Sink:         NewNegotiationEventSink(sink, len(engineInput.Plan.Tasks), content),
 		Tool:         engineInput.Tool,
 		LLM:          engineInput.LLM,
 		Checker:      engineInput.Checker,
+		Content:      content,
 		ResumedState: engine.loadResumeState(ctx, engineInput.SessionID, engineInput.TurnID, engineInput.Plan),
 		StartAt:      engineInput.StartAt,
 	})
@@ -161,13 +164,18 @@ func (engine *PlanModeEngine) Run(ctx context.Context, engineInput PlanModeEngin
 
 // PreviewPlan 把SOP大纲展开成计划,并向用户播报预览
 // 展开失败不会回退为错误,而是降级为单轮(返回 ok = false)
-func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.SkillDocument, spec bizCommon.ISpec, targets []NegotiationTarget, sink cCommon.ISink) (chatCommon.Plan, bool) {
+func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.SkillDocument, spec bizCommon.ISpec, targets []NegotiationTarget,
+	sink cCommon.ISink, content bizCommon.ISopContentPolicy, display bizCommon.IPlanDisplayPolicy) (chatCommon.Plan, bool) {
 	if sink == nil {
 		sink = cCommon.NopSink{}
 	}
 
-	projectDir := spec.Fields()["project_dir"]
-	scale := cost.ScanMaterialScale(projectDir)
+	display = bizCommon.GetPlanDisplayPolicy(display)
+	content = bizCommon.GetContentPolicy(content)
+
+	//projectDir := spec.Fields()["project_dir"]
+	materialRoots := display.MaterialsRoot(spec)
+	scale := cost.ScanMaterialScale(materialRoots)
 
 	defaultPlanArgs := chatCommon.DefaultPlanArguments()
 	defaultPlanArgs.KnownTools = hCommon.ConvertBasicTools2Map(doc.FrontMatter)
@@ -182,31 +190,58 @@ func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.Sk
 
 	// 多目标
 	plan.Targets = ToPlanTargets(targets)
-	plan.Warnings = BuildTargetWarnings(targets, spec.Fields()["project_dir"])
+	plan.Warnings = BuildTargetWarnings(targets, materialRoots) //BuildTargetWarnings(targets, spec.Fields()["project_dir"])
+	headers := display.Headers(spec)
 
 	// 计划必须对人可见,用户才能判断"是否该跑"
+	// 文案只放技能提供的业务标识(headers):材料目录属于实现细节,不应出现在聊天UI上
 	verb := "计划就绪"
 	if engine.chatConfig.Negotiation.RequireApproval {
 		verb = "计划待确认"
 	}
-	preview := fmt.Sprintf("%s：%s， %d 个步骤 / %d 个波次 / 预计 ~%d tokens", verb, spec.Brief(), plan.TaskCount, plan.WaveCount, plan.EstTokens)
+
+	preview := verb
+	if len(headers) > 0 {
+		parts := make([]string, 0, len(headers))
+		for _, h := range headers {
+			value := strings.TrimSpace(h.Value)
+			if value == pCommon.BlankString {
+				continue
+			}
+
+			label := strings.TrimSpace(h.Label)
+			if label == pCommon.BlankString {
+				label = h.Key
+			}
+			parts = append(parts, label+" "+value)
+		}
+		if len(parts) > 0 {
+			preview += "：" + strings.Join(parts, "，")
+		}
+	}
+	preview += fmt.Sprintf("，%d 个步骤 / %d 个波次 / 预计 ~%d tokens", plan.TaskCount, plan.WaveCount, plan.EstTokens)
+
+	materialTokens := int64(0)
 	if scale.Scanned && scale.Files > 0 {
 		suffix := pCommon.BlankString
 		if scale.Truncated {
 			// 如果超过 500份材料被截断,明确标注
 			suffix = "+"
 		}
+		materialTokens = cost.EstimateMaterialsToken(scale, defaultPlanArgs.ScaleSnapshot.MaterialTokensPerFile, defaultPlanArgs.ScaleSnapshot.MaterialTokensCapacity)
 		preview += fmt.Sprintf("（材料 %d%s 份 / %.1f MB，其中材料正文约 %d tokens）",
-			scale.Files, suffix, float64(scale.Bytes)/(1024*1024),
-			cost.EstimateMaterialsToken(scale, defaultPlanArgs.ScaleSnapshot.MaterialTokensPerFile, defaultPlanArgs.ScaleSnapshot.MaterialTokensCapacity))
+			scale.Files, suffix, float64(scale.Bytes)/(1024*1024), materialTokens)
 	}
 	if plan.EstLatency > 0 {
 		preview += fmt.Sprintf(" / 预计耗时 ~%s", (plan.EstLatency / time.Second * time.Second).String())
 	}
 	sink.OnStatus("plan.preview", preview)
 
-	// 显示DAG
-	if payload, err := pCommon.MarshalJson(BuildDAG(plan, scale)); err == nil {
+	// 显示DAG(结构化字段:UI据此自己排版,不依赖preview的文案格式)
+	dag := BuildDAG(plan, content, scale)
+	dag.Headers = headers
+	dag.MaterialTokens = materialTokens
+	if payload, err := pCommon.MarshalJson(dag); err == nil {
 		sink.OnStatus("plan.dag", payload)
 	} else {
 		logging.LogWarnF("plan mode: marshal dag failed: turn=%s,error=%s", turnID, err.Error())
@@ -442,7 +477,7 @@ func (engine *PlanModeEngine) negotiateSpec(ctx context.Context, input Negotiati
 			logging.LogInfoF("plan mode:negotiate failed,turn=%s,reason=%s", input.TurnID, observatory.MaskLog(result.Reason))
 
 			if input.Sink != nil {
-				input.Sink.OnNotice(cCommon.ChatNoticeIncomplete, fmt.Sprintf("%s ( %s ) ", cCommon.ConstChatNoticeNegotiationStopped, result.Reason))
+				input.Sink.OnNotice(cCommon.ChatNoticeIncomplete, fmt.Sprintf("%s ( %s ) ", cCommon.ChatNoticeNegotiationStopped, result.Reason))
 			}
 			return NegotiationOutput{
 				NegID:   result.NegID,

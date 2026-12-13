@@ -398,6 +398,10 @@ type SkillSOPStep struct {
 	Tool string `json:"tool,omitempty" yaml:"tool,omitempty"` // kind = tool时必填,须在tools[]中
 	Role string `json:"role,omitempty" yaml:"role,omitempty"` // kind=llm:提示词角色
 
+	// Title 给人看的步骤名(如"材料解析"),只能用于UI/日志展示;
+	// 缺省时回退到 section标题 / action / id,但那些是机器名,不适合直接展示给用户
+	Title string `json:"title,omitempty" yaml:"title,omitempty"`
+
 	// needs依赖**产物名**,决定DAG波次
 	Needs []string `json:"needs,omitempty" yaml:"needs,omitempty"`
 

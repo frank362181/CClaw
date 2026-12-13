@@ -23,8 +23,8 @@ func (f *fakeObservabilityAccessor) AppendProbes(probes []dataobject.TNegotiatio
 	return nil
 }
 
-func (f *fakeObservabilityAccessor) CountProbes(string, int64, int64) (int64, error) { return 0, nil }
-func (f *fakeObservabilityAccessor) ListProbes(string, int64, int64, int64, int) ([]*dataobject.TNegotiationProbe, error) {
+func (f *fakeObservabilityAccessor) CountProbes(string, string, int64, int64) (int64, error) { return 0, nil }
+func (f *fakeObservabilityAccessor) ListProbes(string, string, int64, int64, int64, int) ([]*dataobject.TNegotiationProbe, error) {
 	return nil, nil
 }
 func (f *fakeObservabilityAccessor) DeleteProbes(int64) (int64, error)        { return 0, nil }
@@ -32,14 +32,21 @@ func (f *fakeObservabilityAccessor) SaveApproval(*dataobject.TApproval) error { 
 func (f *fakeObservabilityAccessor) FailStagePending(int64, string) (int64, error) {
 	return 0, nil
 }
-func (f *fakeObservabilityAccessor) CountApprovals(string, int64, int64) (int64, error) {
+func (f *fakeObservabilityAccessor) CountApprovals(string, string, int64, int64) (int64, error) {
 	return 0, nil
 }
-func (f *fakeObservabilityAccessor) ListApprovals(string, int64, int64, int64, int) ([]*dataobject.TApproval, error) {
+func (f *fakeObservabilityAccessor) ListApprovals(string, string, int64, int64, int64, int) ([]*dataobject.TApproval, error) {
 	return nil, nil
 }
 func (f *fakeObservabilityAccessor) DeleteApprovals(int64) (int64, error)       { return 0, nil }
 func (f *fakeObservabilityAccessor) CountPendingApprovals(int64) (int64, error) { return 0, nil }
+
+// 导出任务:接口新增的三方法,本测试不涉及,返回空实现
+func (f *fakeObservabilityAccessor) SaveExportTask(*dataobject.TExportTask) error { return nil }
+func (f *fakeObservabilityAccessor) ListExportTasks(int64, int) ([]*dataobject.TExportTask, error) {
+	return nil, nil
+}
+func (f *fakeObservabilityAccessor) DeleteExportTasks(int64) (int64, error) { return 0, nil }
 
 type fakeErr string
 

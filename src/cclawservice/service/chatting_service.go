@@ -188,6 +188,7 @@ func (s *ChattingService) GetSessionTurns(sessionId string, loginName string, li
 	}
 
 	records := s.memoryService.LoadHistoryTurnRecords(session.ChatData, sessionId, loginName)
+	toolsByTurn := s.loadTurnTools(turns)
 	views := make([]dataobject.SessionTurnView, 0, len(turns))
 	for _, turn := range turns {
 		view := dataobject.SessionTurnView{
@@ -197,6 +198,8 @@ func (s *ChattingService) GetSessionTurns(sessionId string, loginName string, li
 			RespTime:        turn.RespTime,
 			Status:          turn.Status,
 			InterruptReason: turn.InterruptReason,
+			DurationMs:      turnDurationMs(turn),
+			TurnTools:       toolsByTurn[turn.TurnId],
 		}
 
 		// 问题记录:chat_index -> user 记录正文
@@ -284,7 +287,12 @@ func (s *ChattingService) chat(ctx context.Context, cmd chatCommon.Command, sink
 	start := pCommon.GetDatetimeUtilityInstance().GetNow()
 	tmpCtx, tTiming := s.turnReporter.Begin(ctx, cmd)
 	var firstVisibleMs int64
-	defer func() { s.turnReporter.End(tmpCtx, tTiming, firstVisibleMs, out, err, start) }()
+	defer func() {
+		s.turnReporter.End(tmpCtx, tTiming, firstVisibleMs, out, err, start)
+
+		//收尾前将耗时分发到UI端
+		emitTurnTiming(sink, tTiming, start, firstVisibleMs, err)
+	}()
 
 	// 1. 准备(路由/provider/技能/prompt/工具预算)
 	turn, err := s.preparer.Prepare(tmpCtx, cmd)
@@ -416,7 +424,9 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 	}
 
 	// 闸门 4:计划展开 + 预览(展开失败降级单轮)
-	plan, ok := s.planModeEngine.PreviewPlan(turn.Cmd.TurnID, activeSkillId, activeSkillDoc, outcome.Spec, outcome.Targets, sink)
+	sopPolicies := biz.GetSopPolicy(activeSkillId)
+	plan, ok := s.planModeEngine.PreviewPlan(turn.Cmd.TurnID, activeSkillId, activeSkillDoc, outcome.Spec, outcome.Targets,
+		sink, sopPolicies.Content, sopPolicies.PlanDisplay)
 	plan.NegID = outcome.NegID // 对协商的唯一标识进行赋值
 	plan.Attempt = outcome.Attempt
 	if !ok {
@@ -538,6 +548,7 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 	runCtx = observatory.WithNegID(runCtx, plan.NegID)
 
 	// 执行
+	sopPolicies := biz.GetSopPolicy(plan.SkillID)
 	outcome, runErr := s.planModeEngine.Run(runCtx, plan_mode.PlanModeEngineInput{
 		AgentID:   turn.Agent.AgentId,
 		TurnID:    turn.Cmd.TurnID,
@@ -546,8 +557,9 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 		Spec:      arg,
 		Sink:      sink,
 		Tool:      plan_mode.NewSOPTurnToolInvoker(turn, sink, s.toolConfiguredRules),
-		LLM:       plan_mode.NewSopLLMInvoker(turn, s.planModeTransport),
-		Checker:   plan_mode.NewSopLLMChecker(turn),
+		LLM:       plan_mode.NewSopLLMInvoker(turn, s.planModeTransport, sopPolicies.Content),
+		Checker:   sopPolicies.Checker, //plan_mode.NewSopLLMChecker(turn),
+		Content:   sopPolicies.Content,
 		StartAt:   start,
 	})
 	if runErr != nil {
@@ -678,22 +690,103 @@ func (s *ChattingService) awaitApproval(ctx context.Context, turn *chatCommon.Tu
 		case reply.Interrupted:
 			approved = false
 			reportApprovalFn(observatory.ApprovalDecisionInterrupted, "interrupted by user")
-			sink.OnNotice(common.ChatNoticeIncomplete, "中断,已取消执行")
+			sink.OnNotice(common.ChatNoticeCanceled, "中断,已取消执行")
 		case reply.Approval:
 			approved = true // 关键
 			reportApprovalFn(observatory.ApprovalDecisionApproved, pCommon.BlankString)
 		default:
 			approved = false
 			reportApprovalFn(observatory.ApprovalDecisionRejected, "user rejected")
-			sink.OnNotice(common.ChatNoticeIncomplete, "已取消执行")
+			sink.OnNotice(common.ChatNoticeCanceled, "已取消执行")
 		}
 	case <-approvalTimer.C:
 		reportApprovalFn(observatory.ApprovalDecisionTimeout, "approval timeout")
-		sink.OnNotice(common.ChatNoticeIncomplete, "确认超时,已取消执行")
+		sink.OnNotice(common.ChatNoticeApprovalTimeout, "确认超时,已取消执行")
 	case <-ctx.Done():
 		// 用户点了"停止"或客户端断开
 		reportApprovalFn(observatory.ApprovalDecisionClientGone, ctx.Err().Error())
 	}
 
 	return approved
+}
+
+func (s *ChattingService) loadTurnTools(turns []dataobject.TTurn) map[string][]dataobject.SessionTurnTool {
+	out := make(map[string][]dataobject.SessionTurnTool, len(turns))
+	for _, turn := range turns {
+		items, err := s.sessionAccessor.GetTurnTools(turn.TurnId)
+		if err != nil {
+			logging.LogWarnF("session turns: load tools for turn %s error:%s", turn.TurnId, err.Error())
+			continue
+		}
+
+		if len(items) == 0 {
+			continue
+		}
+
+		list := make([]dataobject.SessionTurnTool, 0, len(items))
+		for _, item := range items {
+			list = append(list, dataobject.SessionTurnTool{
+				Seq:      item.Seq,
+				ToolName: item.ToolName,
+				CallTime: item.CallTime,
+				RespTime: item.RespTime,
+				ToolResp: item.ToolResp,
+			})
+		}
+
+		out[turn.TurnId] = list
+	}
+
+	return out
+}
+
+func emitTurnTiming(sink common.ISink, timing *chatCommon.TurnTiming, startAt time.Time, firstVisibleMs int64, err error) {
+	timingSink, ok := sink.(common.ITimingAwareSink)
+	if !ok {
+		return
+	}
+
+	view := common.TurnTimingView{
+		TotalMs: pCommon.MilliDiff(startAt),
+		Failed:  err != nil,
+		At:      pCommon.GetDatetimeUtilityInstance().GetCurrentDatetime().Timestamp,
+	}
+
+	if timing != nil {
+		view.QueueMS = timing.ConcurrencyMs
+		view.RouteMS = timing.RouteMs
+		view.SkillMs = timing.SkillMs
+		view.PromptMs = timing.PromptMs
+		view.NegotiationMs = timing.NegotiationMs
+		view.ApprovalMs = timing.ApprovalMs
+		view.LlmMs = timing.LlmMs
+		view.ToolsMs = timing.ToolsMs
+		view.Rounds = timing.Rounds
+		view.ToolCalls = timing.ToolCalls
+	}
+
+	// 首字节延迟:超过总耗时说明早于实际下发,归一到总耗时;< 0 表示没有任何产出
+	if firstVisibleMs > 0 {
+		if firstVisibleMs > view.TotalMs {
+			view.FirstVisibleMs = view.TotalMs
+		} else {
+			view.FirstVisibleMs = firstVisibleMs
+		}
+	}
+
+	timingSink.OnTiming(view)
+}
+
+// 每轮端到端的耗时,milli-seconds
+func turnDurationMs(turn dataobject.TTurn) int64 {
+	if turn.ChatTime <= 0 || turn.RespTime <= 0 {
+		return 0
+	}
+
+	diff := turn.RespTime - turn.ChatTime
+	if diff <= 0 {
+		return 0
+	}
+
+	return diff * 1000
 }

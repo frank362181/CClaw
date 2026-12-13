@@ -122,9 +122,10 @@ const (
 // ==================== chat 流式状态 ====================
 // 流式接口在返回内容前,用 status 事件向 UI 报告 Agent 当前所处阶段(如拆解任务/思考/推理)。
 const (
-	ChatStatusPlanTaskRunning = "plan.task.running" // 某一步正在执行(含 llm 心跳)
-	ChatStatusPlanTaskDone    = "plan.task.done"    // 某一步完成
-	ChatStatusPlanTaskSkipped = "plan.task.skipped" // 某一步跳过/阻塞/取消
+	ChatStatusPlanTaskRunning = "plan.task.running"  // 某一步正在执行(含 llm 心跳)
+	ChatStatusPlanTaskDone    = "plan.task.done"     // 某一步完成
+	ChatStatusPlanDegraded    = "plan.task.degraded" // 某一个完成但内容是占位符
+	ChatStatusPlanTaskSkipped = "plan.task.skipped"  // 某一步跳过/阻塞/取消
 
 	// ChatToolEventIntent 工具调用过程中的阶段(tool 事件的 phase 值,下发前端;前端按此渲染状态,不可改名)
 	ChatToolEventIntent   = "intent"   // 模型声明将调用工具
@@ -136,6 +137,9 @@ const (
 	ChatNoticeTruncated     = "truncated"      // finish_reason=length:回答达到输出长度上限
 	ChatNoticeContentFilter = "content_filter" // finish_reason=content_filter:回答被内容安全策略拦截
 	ChatNoticeIncomplete    = "incomplete"     // 流中途中断(已输出部分内容):回答可能不完整
+
+	ChatNoticeCanceled        = "canceled"         // 用户主动取消属于正常流程操作，不属于回答不完整
+	ChatNoticeApprovalTimeout = "approval_timeout" // 审批等待超时自动取消：与用户取消区分开来
 
 	// ChatNoticeError 需显式提醒用户的错误(欠费/密钥无效/未开通/内容合规/超时等):以独立
 	// 告警提示下发,不覆盖已输出内容,也不降级为"可能不完整";文案取自错误的 Kind.Msg。
@@ -154,16 +158,16 @@ const (
 	// ChatNoticeLevelError 通知级别:错误级(前端用醒目样式渲染,如红色图标与描边)。
 	ChatNoticeLevelError = "error"
 
-	ConstChatNoticeTruncatedMsg       = "回答已达长度上限,可能不完整"
-	ConstChatNoticeContentFilterMsg   = "回答未通过模型内容安全审核,可能不完整"
-	ConstChatNoticeIncompleteMsg      = "回答生成中断,可能不完整"
-	ConstChatNoticeNegotiationStopped = "未能确认执行参数,已停止执行计划"
+	ChatNoticeTruncatedMsg       = "回答已达长度上限,可能不完整"
+	ChatNoticeContentFilterMsg   = "回答未通过模型内容安全审核,可能不完整"
+	ChatNoticeIncompleteMsg      = "回答生成中断,可能不完整"
+	ChatNoticeNegotiationStopped = "未能确认执行参数,已停止执行计划"
 
-	// ConstChatNoticeNotRecordedMsg 会话归属校验失败的提示话术:说明"这轮不进历史"并给出可行动作。
-	ConstChatNoticeNotRecordedMsg = "本轮未记入会话历史(该会话不属于当前用户);如需保留历史,请新建会话"
+	// ChatNoticeNotRecordedMsg 会话归属校验失败的提示话术:说明"这轮不进历史"并给出可行动作。
+	ChatNoticeNotRecordedMsg = "本轮未记入会话历史(该会话不属于当前用户);如需保留历史,请新建会话"
 
-	// ConstChatNoticeToolLoopGuardWarnMsg 工具死循环守卫命中提示(按判定级别取话术,见 security.LoopGuardLevel)
-	ConstChatNoticeToolLoopGuardWarnMsg = "模型在重复调用工具,已提醒它换一种方式"
-	ConstChatNoticeToolLoopGuardStopMsg = "检测到重复调用工具,已要求模型停止重试"
-	ConstChatNoticeThinkingTimeoutMsg   = "模型思考时间过长,已终止本轮;可换个更具体的问法或稍后重试"
+	// ChatNoticeToolLoopGuardWarnMsg 工具死循环守卫命中提示(按判定级别取话术,见 security.LoopGuardLevel)
+	ChatNoticeToolLoopGuardWarnMsg = "模型在重复调用工具,已提醒它换一种方式"
+	ChatNoticeToolLoopGuardStopMsg = "检测到重复调用工具,已要求模型停止重试"
+	ChatNoticeTimeoutMsg           = "模型思考时间过长,已终止本轮;可换个更具体的问法或稍后重试"
 )

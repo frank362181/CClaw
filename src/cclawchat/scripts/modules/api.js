@@ -95,7 +95,7 @@ async function runRealChat(convId, turnId, content, token, signal, onChunk, onCo
  * @param {string} convId 会话标识（对应后端 sessionId）
  * @param {string} turnId 本轮标识（对应后端 turnId）：落库、回显与中断都用它
  */
-async function runRealChatStream(convId, turnId, content, token, signal, onChunk, onComplete, onStatus, onReasoning, onTool, onNotice, onUsage) {
+async function runRealChatStream(convId, turnId, content, token, signal, onChunk, onComplete, onStatus, onReasoning, onTool, onNotice, onUsage, onTiming, onPlanTask) {
     const body = {
         sessionId: convId,
         turnId,
@@ -146,6 +146,19 @@ async function runRealChatStream(convId, turnId, content, token, signal, onChunk
         if (payload && payload.usage && typeof payload.usage === 'object') {
             // 本轮 token 用量（后端在收尾时下发，早于 [DONE]）：供「输出」面板展示
             onUsage?.(payload.usage);
+            return false;
+        }
+        if (payload && payload.timing && typeof payload.timing === 'object') {
+            // 本轮耗时分解（TurnTiming）：与「输出」面板的 token 一起构成"时间 × 成本"的对照，
+            // 也在聊天区显示"总耗时 / 各阶段占比"。用 timing 包装键而非裸 totalMs，
+            // 避免与将来的其它事件字段冲突。
+            onTiming?.(payload.timing);
+            return false;
+        }
+        if (payload && payload.taskId && payload.status) {
+            // 结构化单步事件（后端 plan.task：taskId/kind/status/tries/artifact/gatePass/elapsedMs）。
+            // 与 status 事件区分：status 是"人读文案"，这里是"可编程的步骤状态"，用于步骤时间线与审计表。
+            onPlanTask?.(payload);
             return false;
         }
         if (payload && payload.status) {
@@ -218,14 +231,14 @@ export const API = {
      * @param {string} convId 会话标识（对应后端 sessionId）
      * @param {string} turnId 本轮标识（对应后端 turnId，与 interruptChat 共用）
      */
-    sendMessageStream(convId, turnId, content, token, onChunk, onComplete, onError, onStatus, onReasoning, onTool, onNotice, onUsage) {
+    sendMessageStream(convId, turnId, content, token, onChunk, onComplete, onError, onStatus, onReasoning, onTool, onNotice, onUsage, onTiming, onPlanTask) {
         const controller = new AbortController();
         // SSE 为默认真实路径；ENABLE_MOCK 时走模拟流；CHAT_STREAM_FORMAT 非 'sse' 时回退同步 JSON
         const useStream = CONFIG.CHAT_STREAM_FORMAT === 'sse';
         const task = CONFIG.ENABLE_MOCK
             ? runMockStream(content, controller.signal, onChunk, onComplete, onStatus)
             : useStream
-                ? runRealChatStream(convId, turnId, content, token, controller.signal, onChunk, onComplete, onStatus, onReasoning, onTool, onNotice, onUsage)
+                ? runRealChatStream(convId, turnId, content, token, controller.signal, onChunk, onComplete, onStatus, onReasoning, onTool, onNotice, onUsage, onTiming, onPlanTask)
                 : runRealChat(convId, turnId, content, token, controller.signal, onChunk, onComplete);
         task.catch(error => {
             if (error.name !== 'AbortError' && !controller.signal.aborted) onError?.(error);

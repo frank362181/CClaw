@@ -79,8 +79,8 @@ func GetFingerprintOfPlan(plan chatCommon.Plan) string {
 
 func IsTerminal(status string) bool {
 	switch status {
-	case chatCommon.StatusSucceeded, chatCommon.StatusFailed, chatCommon.StatusSkipped, chatCommon.StatusBlocked,
-		chatCommon.StatusCanceled, chatCommon.StatusTimeout:
+	case chatCommon.StatusSucceeded, chatCommon.StatusDegraded, chatCommon.StatusFailed, chatCommon.StatusSkipped,
+		chatCommon.StatusBlocked, chatCommon.StatusCanceled, chatCommon.StatusTimeout:
 		return true
 	default:
 		return false
@@ -100,9 +100,10 @@ func GetSOPChatResultSummary(result chatCommon.PlanResult, total int) string {
 		count[st.Status]++
 	}
 	lines := make([]string, 0, 6)
-	lines = append(lines, fmt.Sprintf("计划 %d 个步骤(成功 %d,失败 %d,阻塞 %d,跳过 %d,取消 %d)。",
+	lines = append(lines, fmt.Sprintf("计划 %d 个步骤(成功 %d,降级 %d,失败 %d,阻塞 %d,跳过 %d,取消 %d)。",
 		total,
 		count[chatCommon.StatusSucceeded],
+		count[chatCommon.StatusDegraded],
 		count[chatCommon.StatusFailed]+count[chatCommon.StatusTimeout],
 		count[chatCommon.StatusBlocked],
 		count[chatCommon.StatusSkipped],
@@ -110,7 +111,7 @@ func GetSOPChatResultSummary(result chatCommon.PlanResult, total int) string {
 	))
 	degraded := make([]string, 0, 2)
 	for taskId, st := range result.State.TaskStates {
-		if strings.HasPrefix(st.Err, "degraded:") {
+		if st.Status == chatCommon.StatusDegraded {
 			degraded = append(degraded, taskId)
 		}
 	}
@@ -215,7 +216,7 @@ func DescribeToolCalls(calls []llmproto.ToolCall) string {
 }
 
 // CountFailCheckResponse 从检查的响应结果中计算Fail的数量
-func CountFailCheckResponse(checkResponses []chatCommon.CheckTaskResponse) int {
+func CountFailCheckResponse(checkResponses []bizCommon.CheckTaskResponse) int {
 	n := 0
 	for _, checkResponse := range checkResponses {
 		if checkResponse.Fail {
@@ -227,7 +228,7 @@ func CountFailCheckResponse(checkResponses []chatCommon.CheckTaskResponse) int {
 }
 
 // CheckFirstFailDetail 返回第一个错误的检查结论的详细信息
-func CheckFirstFailDetail(checkResponses []chatCommon.CheckTaskResponse) string {
+func CheckFirstFailDetail(checkResponses []bizCommon.CheckTaskResponse) string {
 	for _, checkResponse := range checkResponses {
 		if checkResponse.Fail {
 			return checkResponse.Code + ":" + checkResponse.Detail
@@ -237,7 +238,7 @@ func CheckFirstFailDetail(checkResponses []chatCommon.CheckTaskResponse) string 
 	return pCommon.BlankString
 }
 
-func BuildCheckVerdict(planTask chatCommon.PlanTask, checkResponses []chatCommon.CheckTaskResponse) string {
+func BuildCheckVerdict(planTask chatCommon.PlanTask, checkResponses []bizCommon.CheckTaskResponse) string {
 	var sb strings.Builder
 	sb.WriteString("# 校验结论 " + planTask.ID + "\n")
 	if len(checkResponses) == 0 {

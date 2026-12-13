@@ -53,14 +53,15 @@ func OutlineToolNames(fm hCommon.SkillFrontMatter) map[string]struct{} {
 // ValidateNPAOutline 校验声明式流程,返回 稳定排序 的问题列表
 // 规则:
 //
-//	L1 id 唯一非空;kind ∈ {tool,llm,check}
-//	L2 可调度步骤的 needs 必须由**声明在前**的步骤产出(条件模板除外)
-//	L3 kind=tool 的 tool 必须已在本技能 tools[] 注册
-//	L4 kind=tool 必须有 produces;kind=check 必须有 checks
-//	L5 至少一个 kind=llm(否则没有任何"写"的动作)
-//	L6 至少存在一个终端产物(无人消费):对应 SOP 的"必须落盘交付"
-//	L7 sections 非空 => contract.forbid-invent 必须为 true
-//	L8 不允许在 args 里指定评审者(V3:评审者由引擎指派)
+//		L1 id 唯一非空;kind ∈ {tool,llm,check}
+//		L2 可调度步骤的 needs 必须由**声明在前**的步骤产出(条件模板除外)
+//		L3 kind=tool 的 tool 必须已在本技能 tools[] 注册
+//		L4 kind=tool 必须有 produces;kind=check 必须有 checks
+//		L5 至少一个 kind=llm(否则没有任何"写"的动作)
+//		L6 至少存在一个终端产物(无人消费):对应 SOP 的"必须落盘交付"
+//		L7 sections 非空 => contract.forbid-invent 必须为 true
+//		L8 不允许在 args 里指定评审者(V3:评审者由引擎指派)
+//	 	L9 kind=llm / kind=check 必须声明 produces(否则生成内容落不了地)
 func ValidateNPAOutline(sopSteps []hCommon.SkillSOPStep, tools map[string]struct{}) []OutlineValidationIssue {
 	issues := make([]OutlineValidationIssue, 0, 4)
 	if len(sopSteps) == 0 {
@@ -127,6 +128,16 @@ func ValidateNPAOutline(sopSteps []hCommon.SkillSOPStep, tools map[string]struct
 				issues = append(issues, OutlineValidationIssue{Rule: chatCommon.RuleReviewerField, StepID: stepID,
 					Message: fmt.Sprintf("args cannot dispatch reviewer %s", key)})
 			}
+		}
+
+		// L9 llm / check 必须有produces
+		if (kind == hCommon.SOPStepKindLLM || kind == hCommon.SOPStepKindCheck) &&
+			strings.TrimSpace(step.Produces) == pCommon.BlankString {
+			issues = append(issues, OutlineValidationIssue{
+				Rule:    chatCommon.RuleLLMTaskNoProduces,
+				StepID:  stepID,
+				Message: fmt.Sprintf("kind=%s,produces must not be empty(否则生成内容无处落地)", kind),
+			})
 		}
 
 		if name := strings.TrimSpace(step.Produces); name != pCommon.BlankString {

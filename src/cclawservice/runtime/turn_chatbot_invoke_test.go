@@ -15,10 +15,12 @@ import (
 	"context"
 	"testing"
 
+	cCommon "my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/common/llmproto"
 	hCommon "my.favorite/cclawservice/harness/common"
 	"my.favorite/cclawservice/harness/toolexecutor"
 	"my.favorite/cclawservice/model/dataobject"
+	chatCommon "my.favorite/cclawservice/runtime/common"
 )
 
 // fakeToolLooper 记录自己被调用了几次。
@@ -26,17 +28,17 @@ type fakeToolLooper struct {
 	calls int
 }
 
-func (f *fakeToolLooper) Run(_ context.Context, _ *TurnState, _ ISink, _ toolexecutor.ToolConfigRules) (llmproto.LlmReply, error) {
+func (f *fakeToolLooper) Run(_ context.Context, _ *chatCommon.TurnState, _ cCommon.ISink, _ toolexecutor.ToolConfigRules) (llmproto.LlmReply, error) {
 	f.calls++
 
 	return llmproto.LlmReply{}, nil
 }
 
-// TestTurnRunnerInvoke_PicksLooperByStream 锁定 invoke 的分流规则:
+// TestSimpleChatBotInvoke_PicksLooperByStream 锁定 invoke 的分流规则:
 //
 //	有工具 + 流式   → asyncLooper
 //	有工具 + 非流式 → syncLooper
-func TestTurnRunnerInvoke_PicksLooperByStream(t *testing.T) {
+func TestSimpleChatBotInvoke_PicksLooperByStream(t *testing.T) {
 	cases := []struct {
 		name      string
 		streamed  bool
@@ -57,10 +59,10 @@ func TestTurnRunnerInvoke_PicksLooperByStream(t *testing.T) {
 				asyncLooper: asyncLooper,
 			}
 
-			turn := &TurnState{VisibleTools: []llmproto.Tool{{}}}
+			turn := &chatCommon.TurnState{VisibleTools: []llmproto.Tool{{}}}
 			turn.SetStreamed(c.streamed)
 
-			if _, err := r.invoke(context.Background(), turn, NopSink{}); err != nil {
+			if _, err := r.invoke(context.Background(), turn, cCommon.NopSink{}); err != nil {
 				t.Fatalf("invoke 失败: %v", err)
 			}
 
@@ -72,9 +74,9 @@ func TestTurnRunnerInvoke_PicksLooperByStream(t *testing.T) {
 	}
 }
 
-// TestTurnRunnerInvoke_NoToolsSkipsLoopers 无工具时必须一次调用,
+// TestSimpleChatBotInvoke_NoToolsSkipsLoopers 无工具时必须一次调用,
 // 不得因 VisibleTools 为空就误入工具循环。
-func TestTurnRunnerInvoke_NoToolsSkipsLoopers(t *testing.T) {
+func TestSimpleChatBotInvoke_NoToolsSkipsLoopers(t *testing.T) {
 	syncLooper := &fakeToolLooper{}
 	asyncLooper := &fakeToolLooper{}
 
@@ -85,10 +87,10 @@ func TestTurnRunnerInvoke_NoToolsSkipsLoopers(t *testing.T) {
 		transport:   &stubTransport{},
 	}
 
-	turn := &TurnState{} // VisibleTools 为空
+	turn := &chatCommon.TurnState{} // VisibleTools 为空
 	turn.SetStreamed(false)
 
-	if _, err := r.invoke(context.Background(), turn, NopSink{}); err != nil {
+	if _, err := r.invoke(context.Background(), turn, cCommon.NopSink{}); err != nil {
 		t.Fatalf("invoke 失败: %v", err)
 	}
 
@@ -100,8 +102,8 @@ func TestTurnRunnerInvoke_NoToolsSkipsLoopers(t *testing.T) {
 // stubAssembler 只实现 Fit(invoke 的无工具分支会调用它)。
 type stubAssembler struct{}
 
-func (stubAssembler) Assemble(context.Context, *TurnState, string) (Assembled, error) {
-	return Assembled{}, nil
+func (stubAssembler) Assemble(context.Context, *chatCommon.TurnState, string) (chatCommon.Assembled, error) {
+	return chatCommon.Assembled{}, nil
 }
 
 func (stubAssembler) Fit(m []llmproto.ChatMessage, _ hCommon.ContextPolicy) []llmproto.ChatMessage {
@@ -118,13 +120,13 @@ func (s *stubTransport) SimpleComplete(context.Context, dataobject.TLlm, string,
 	return llmproto.LlmReply{}, nil
 }
 
-func (s *stubTransport) Complete(context.Context, Provider, llmproto.LlmRequest) (llmproto.LlmReply, error) {
+func (s *stubTransport) Complete(context.Context, chatCommon.Provider, llmproto.LlmRequest) (llmproto.LlmReply, error) {
 	s.completed++
 
 	return llmproto.LlmReply{}, nil
 }
 
-func (s *stubTransport) Stream(context.Context, Provider, llmproto.LlmRequest, IStreamObserver) (llmproto.LlmReply, error) {
+func (s *stubTransport) Stream(context.Context, chatCommon.Provider, llmproto.LlmRequest, cCommon.IStreamObserver) (llmproto.LlmReply, error) {
 	s.streamed++
 
 	return llmproto.LlmReply{}, nil
