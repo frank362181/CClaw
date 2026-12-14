@@ -4,10 +4,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"my.favorite/cclawservice/biz/common"
 	cCommon "my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/common/llmproto"
 	"my.favorite/cclawservice/harness/ctxmgr"
 	"my.favorite/cclawservice/harness/observatory"
+	"my.favorite/cclawservice/harness/security"
 	"my.favorite/cclawservice/harness/toolexecutor"
 	"my.favorite/cclawservice/model/dataobject"
 	"my.favorite/cclawservice/request"
@@ -204,14 +206,9 @@ func needNoRetryHint(o toolexecutor.ToolOutcome) bool {
 // ForModel 返回回填给模型的文本:截断到 maxRunes(省略号计入总数)
 // 与 ForRecord(写历史,完整原文)相对:两条互相冲突的消息口径收敛在这个函数里,调用方不需要关心如何截断
 func ForModel(o toolexecutor.ToolOutcome, maxRunes int) string {
-	hint := pCommon.BlankString
-	if needNoRetryHint(o) {
-		// 如果以上原因,可给LLM提示不需要再试了,同一轮内出现以上提示工具不可能执行成功
-		hint = noRetryHint
-	}
-
+	hint := modelHint(o)
 	body := o.ForRecord()
-	marker := cCommon.TruncatedMarker
+	marker := common.TruncatedMarker
 	m := utf8.RuneCountInString(marker)
 
 	// maxRunes<=0 表示不限长(与 pCommon.TruncateRunes 的约定一致)
@@ -234,4 +231,18 @@ func ForModel(o toolexecutor.ToolOutcome, maxRunes int) string {
 
 func buildPartial(content string, calls []llmproto.ToolCall, finish string) llmproto.LlmReply {
 	return llmproto.LlmReply{Content: strings.TrimSpace(content), ToolCalls: calls, FinishReason: finish}
+}
+
+// 给模型的附加说明
+func modelHint(o toolexecutor.ToolOutcome) string {
+	if advice, ok := security.GetDenialAdviceFromError(o.Reason); ok {
+		// 标记[denial rule=X]同时给安全层"同类拒绝熔断"做机读锚点
+		return "\n\n[denial rule=" + advice.Rule + "]" + advice.ForModel()
+	}
+
+	if needNoRetryHint(o) {
+		return noRetryHint
+	}
+
+	return pCommon.BlankString
 }

@@ -45,7 +45,8 @@ func (g *TurnLoopGuard) Check(toolName, toolArgs string, resultOK bool, result s
 		return pCommon.BlankString
 	}
 
-	g.hits += 1
+	// 确定性失败(同类拒绝)按权重计:一次命中即用尽重试机会,不再多烧一轮
+	g.hits += verdict.HitWeight()
 	g.last = verdict
 	if g.hint == pCommon.BlankString {
 		g.hint = verdict.Msg //保留首次提示

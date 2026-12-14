@@ -31,7 +31,8 @@ const (
 	LoopRuleSameToolCallings                  // 3. 同一工具连续调用
 	LoopRuleIdenticalCallings                 // 4. 完全相同的调用
 	LoopRuleAlternatingCallings               // 5. 二元交替调用
-	LoopRuleNoProgress                        // 无进展
+	LoopRuleNoProgress                        // 6. 无进展
+	LoopRuleDeniedRepeat                      // 7.同一安全规则重复被拒(确定性失败,重试必失败)
 )
 
 // String 记录/指标用的稳定名称(日志里不用数字,便于检索)。
@@ -49,6 +50,8 @@ func (r LoopGuardRule) String() string {
 		return "alternating_callings"
 	case LoopRuleNoProgress:
 		return "no_progress"
+	case LoopRuleDeniedRepeat:
+		return "denied_repeat"
 	default:
 		return "none"
 	}
@@ -61,7 +64,7 @@ func (r LoopGuardRule) level() LoopGuardLevel {
 	switch r {
 	case LoopRuleConsecutiveErrors, LoopRuleSameToolCallings:
 		return LoopLevelWarn
-	case LoopRuleTotalCallings, LoopRuleIdenticalCallings, LoopRuleAlternatingCallings, LoopRuleNoProgress:
+	case LoopRuleTotalCallings, LoopRuleIdenticalCallings, LoopRuleAlternatingCallings, LoopRuleNoProgress, LoopRuleDeniedRepeat:
 		return LoopLevelStop
 	default:
 		return LoopLevelNone
@@ -96,12 +99,20 @@ type LoopGuardVerdict struct {
 	Msg   string         // 给模型的提示(要回填进 messages 才起作用)
 }
 
-// Hit 是否命中。
-func (v LoopGuardVerdict) Hit() bool { return v.Level != LoopLevelNone }
-
 // newLoopGuardVerdict 组装判定结果(级别由规则决定,避免两处各写一份)。
 func newLoopGuardVerdict(rule LoopGuardRule, format string, args ...any) LoopGuardVerdict {
 	return LoopGuardVerdict{Rule: rule, Level: rule.level(), Msg: fmt.Sprintf(format, args...)}
+}
+
+// Hit 是否命中。
+func (v LoopGuardVerdict) Hit() bool { return v.Level != LoopLevelNone }
+
+func (v LoopGuardVerdict) HitWeight() int {
+	if v.Rule == LoopRuleDeniedRepeat {
+		return 2
+	}
+
+	return 1
 }
 
 // 用来判断是否限于死循环调用的常量
@@ -123,13 +134,18 @@ const (
 
 	maxAlternatingSameToolCallingMsg = "检测到死循环：最近 %d 轮用同一工具 %s 在两组参数之间交替调用。请立即停止重试，换一种完全不同的策略。"
 
-	maxNoProgressCalls = progressMaxNoNewCalls
-	maxNoProgressMsg   = "检测到无进展：最近 %d 次工具调用的结果没有产生任何新信息（反复得到同一结果）。" +
+	maxNoProgressMsg = "检测到无进展：最近 %d 次工具调用的结果没有产生任何新信息（反复得到同一结果）。" +
 		"请立即停止重试，换一种完全不同的策略，或直接总结当前已获得的结论。"
 
 	// 调用签名(工具名 + 参数哈希 + 结果前缀)相关
 	maxRecentToolCallings = 10  //签名窗口:只保留最近几次调用的签名
 	emptyToolArgsHash     = "-" //参数为空时的签名占位:SHA256 对空输入直接报错,空串会与"真实哈希"混淆
+
+	// 同一安全规则被拒的次数:第 2 次就判"无效收敛"
+	// 因为拒绝是确定性的,第一次回填 allowed_roots/next,模型换正确做法的信息已经给足
+	maxSameRuleDenials    = 2
+	maxSameRuleDenialsMsg = "已连续 %d 次因同一安全规则(%s)被拒。这是确定性限制,再重试不会成功:" +
+		"请立即停止重试该路径/该工具,改用上一次工具结果里 denial.next 指定的替代动作;若没有可行替代,直接把该限制告知用户并结束本轮。"
 )
 
 // LoopGuard 一轮对话的工具调用死循环判定器。
@@ -143,6 +159,9 @@ type LoopGuard struct {
 
 	lastToolName        string // 上一次调用的工具的名称
 	curSameToolCallings int    //当前同一工具调用的次数
+
+	lastDenialRule    string // 上一次命中的安全规则
+	curSameDenialRule int    // 同一安全规则被拒的次数
 
 	recentTools []string
 
@@ -208,17 +227,32 @@ func (g *LoopGuard) Check(toolName, toolArgs string, resultOK bool, result strin
 		return newLoopGuardVerdict(LoopRuleTotalCallings, maxToolTotalCallingsStr, maxToolTotalCallings)
 	}
 
-	// 2. 连续失败
+	// 2. 同一安全规则重复被拒 -- 确定性失败,排在"连续失败/同工具"之前
+	//    否则会被 rule=consecutive_errors(5 次)或 same_tool_calling( 10 次)兜住,白白多烧 prompt
+	if denialRule := parseDenialRule(resultOK, result); denialRule != pCommon.BlankString {
+		if strings.EqualFold(denialRule, g.lastDenialRule) {
+			g.curSameDenialRule += 1
+		} else {
+			g.lastDenialRule = denialRule
+			g.curSameDenialRule = 1
+		}
+
+		if g.curSameDenialRule >= maxSameRuleDenials {
+			return newLoopGuardVerdict(LoopRuleDeniedRepeat, maxSameRuleDenialsMsg, g.curSameDenialRule, denialRule)
+		}
+	}
+
+	// 3. 连续失败
 	if g.curConsecutiveCallErrors >= maxConsecutiveCallErrors {
 		return newLoopGuardVerdict(LoopRuleConsecutiveErrors, maxConsecutiveCallErrorsStr, maxConsecutiveCallErrors)
 	}
 
-	// 3. 同一工具连续调用
+	// 4. 同一工具连续调用
 	if g.curSameToolCallings >= maxSameToolCallings {
 		return newLoopGuardVerdict(LoopRuleSameToolCallings, maxSameToolCallingsStr, maxSameToolCallings, toolName)
 	}
 
-	// 4. 完全相同的调用
+	// 5. 完全相同的调用
 	if len(g.recentTools) >= maxIdenticalToolCallings {
 		tail := g.recentTools[len(g.recentTools)-maxIdenticalToolCallings:] //取最近的几个
 
@@ -227,7 +261,7 @@ func (g *LoopGuard) Check(toolName, toolArgs string, resultOK bool, result strin
 		}
 	}
 
-	// 5. 二元交替检测(A,B,A,B...)
+	// 6. 二元交替检测(A,B,A,B...)
 	if len(g.recentTools) >= maxAlternatingToolCallings*2 {
 		tail := g.recentTools[len(g.recentTools)-maxAlternatingToolCallings*2:] //取最近的几轮
 
@@ -240,7 +274,7 @@ func (g *LoopGuard) Check(toolName, toolArgs string, resultOK bool, result strin
 		}
 	}
 
-	// 6. 无新进展检测
+	// 7. 无新进展检测
 	if noProgress.Stalled {
 		return newLoopGuardVerdict(LoopRuleNoProgress, maxNoProgressMsg, noProgress.ConsecutiveNoNew)
 	}

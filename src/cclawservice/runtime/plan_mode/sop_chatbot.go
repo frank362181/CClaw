@@ -127,6 +127,10 @@ func NewSopChatBotRunner(chatBotParams SopChatBotParams) *SopChatBotRunner {
 		planExecutor.llm = NopLLMInvoker{}
 	}
 
+	if planExecutor.checker == nil {
+		planExecutor.checker = bizCommon.NopChecker{}
+	}
+
 	return planExecutor
 }
 

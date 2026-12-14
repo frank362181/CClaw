@@ -48,10 +48,12 @@ const (
 )
 
 // GetNegotiationSpec 返回协商的检查接口实现类
-func GetNegotiationSpec(skillId string, fm hCommon.SkillFrontMatter, chattingConfig config.ChatConfig, workRoot string) myCommon.INegotiationSpec {
+//   - workRoot:agent 启动目录(解析相对 project_dir 用)
+//   - materialsRoot:服务级工作区根(<exeDir>/workspace),报告产出固定落在 <materialsRoot>/reports 下
+func GetNegotiationSpec(skillId string, fm hCommon.SkillFrontMatter, chattingConfig config.ChatConfig, workRoot, materialsRoot string) myCommon.INegotiationSpec {
 	switch strings.ToLower(strings.TrimSpace(skillId)) {
 	case string(TypeNameNPA):
-		return npa.NewNPANegotiationSpec(fm, chattingConfig.Negotiation.ProjectDir, workRoot)
+		return npa.NewNPANegotiationSpec(fm, chattingConfig.Negotiation.ProjectDir, workRoot, materialsRoot)
 	default:
 		return nil
 	}

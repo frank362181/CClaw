@@ -6,65 +6,12 @@
 package toolexecutor
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 
-	"my.favorite/cclawservice/exception"
+	"my.favorite/cclawservice/harness/security"
 	pCommon "my.favorite/platformutility/common"
 )
-
-type Permission struct {
-	Allow  bool
-	Args   string //策略规范化后的参数,空串表示未改写
-	Rule   string
-	Reason string
-
-	TargetPath string // 触发拒绝时被审计的绝对路径(允许时为空)
-	Sensitive  bool   // 命中denyRoots里的绝对路径
-
-	Cause error // 直接透传原始错误,非nil时优先返回,避免参数和规则的错配
-}
-
-var (
-	allowAll = Permission{Allow: true, Rule: "allowed-all"}
-)
-
-func (p Permission) Arguments(fallbackArgs string) string {
-	if p.Args == pCommon.BlankString {
-		return fallbackArgs
-	}
-
-	// 保持原样
-	return p.Args
-}
-
-// 将拒绝结果转换成error,便于回填给模型
-func (p Permission) Error(toolName string) error {
-	return &DeniedError{Tool: toolName, Rule: p.Rule, Reason: p.Reason, Cause: p.Cause}
-}
-
-type DeniedError struct {
-	Tool   string
-	Rule   string
-	Reason string
-	Cause  error
-}
-
-func (e *DeniedError) Error() string {
-	if e.Cause != nil {
-		return e.Cause.Error()
-	}
-
-	if e.Reason == pCommon.BlankString {
-		return fmt.Sprintf("tool %s denied by configured rules(rule=%s)", e.Tool, e.Rule)
-	}
-
-	return fmt.Sprintf("tool %s denied by configured rules(rule=%s),reason=%s", e.Tool, e.Rule, e.Reason)
-}
-
-func (e *DeniedError) Unwrap() error    { return e.Cause }
-func (e *DeniedError) RuleName() string { return e.Rule }
 
 // ToolConfigRules 工具执行的声明式的安全策略
 type ToolConfigRules struct {
@@ -86,11 +33,18 @@ var ToolConfiguredRuleZero = ToolConfigRules{}
 func (c ToolConfigRules) CheckReadPath(rawPath, workRoot string) (string, error) {
 	resolved, err := pCommon.ResolvePath(rawPath, workRoot)
 	if err != nil {
-		return pCommon.BlankString, exception.ToolExecutionConfigKind.Newf("invalid path,error:%s", err.Error())
+		permission := security.DenyRule(security.DenialRuleInvalidPath, "invalid path,error:%s", err.Error())
+		permission.TargetPath = rawPath
+		permission.Advice = security.InvalidPathAdvice(rawPath, workRoot)
+		return pCommon.BlankString, permission.Error(SystemToolRead.String())
 	}
 
 	if hit, pattern := matchDenyRoot([]string{resolved}, c.DenyRoots); hit {
-		return pCommon.BlankString, exception.ToolExecutionConfigKind.Newf("denied by configured rules(rule=%s),reason=%s", pattern, pattern)
+		permission := security.DenyRule(security.DenialRuleDenyPath, "denied by configured rules(rules=%s),reason=%s", pattern, pattern)
+		permission.TargetPath = resolved
+		permission.Sensitive = true
+		permission.Advice = security.DenyPathAdvice(resolved, pattern)
+		return pCommon.BlankString, permission.Error(SystemToolRead.String())
 	}
 
 	if len(c.ReadRoots) == 0 {
@@ -99,34 +53,42 @@ func (c ToolConfigRules) CheckReadPath(rawPath, workRoot string) (string, error)
 
 	roots := c.readRoots()
 	if len(roots) == 0 {
-		return pCommon.BlankString, exception.ToolExecutionConfigKind.Newf(
-			"read roots invalid(must be absolute):%s", strings.Join(c.ReadRoots, ","))
+		permission := security.DenyRule(security.DenialRuleReadOutsideRoot, "read roots invalid(must be absolute):%s", strings.Join(c.ReadRoots, ","))
+		permission.TargetPath = resolved
+		permission.Advice = security.InvalidRootsAdvice(c.readRoots())
+		return pCommon.BlankString, permission.Error(SystemToolRead.String())
 	}
 
 	if !allToolWithinRoots([]string{resolved}, roots) {
-		return pCommon.BlankString, exception.ToolExecutionConfigKind.Newf(
-			"path outside roots:%s(allowed %s)", resolved, strings.Join(c.ReadRoots, ","))
+		permission := security.DenyRule(security.DenialRuleReadOutsideRoot, "path outside roots:%s(allowed %s)", resolved, strings.Join(roots, ","))
+		permission.TargetPath = resolved
+		permission.Advice = security.ReadOutsideRootAdvice(resolved, roots)
+		return pCommon.BlankString, permission.Error(SystemToolRead.String())
 	}
 
 	return resolved, nil
 }
 
 // AdmitRule 每次工具调用都要检查,纯函数调用,无副作用,幂等
-func (c ToolConfigRules) AdmitRule(env ToolEnv, invocation ToolInvocation) Permission {
+func (c ToolConfigRules) AdmitRule(env ToolEnv, invocation ToolInvocation) security.Permission {
 	if !c.PolicyEnabled {
-		return allowAll
+		return security.AllowAll
 	}
 
 	// 1. unknown-tool
 	spec, err := env.Spec(invocation.Name())
 	if err != nil {
-		return denyRule("unknown-tool", "%s", err.Error())
+		permission := security.DenyRule(security.DenialRuleUnknownTool, "%s", err.Error())
+		permission.Advice = security.GenerateDenialAdvice(security.DenialRuleUnknownTool, err.Error())
+		return permission
 	}
 
 	// 2. invalid args
 	input, err := spec.ValidateStringArgs(invocation.Args())
 	if err != nil {
-		return denyCause("invalid-args", err)
+		permission := security.DenyCause(security.DenialRuleInvalidArgs, err)
+		permission.Advice = security.GenerateDenialAdvice(security.DenialRuleInvalidArgs, err.Error())
+		return permission
 	}
 
 	// 3~5. 工具对应的脚本路径是否生效
@@ -138,18 +100,19 @@ func (c ToolConfigRules) AdmitRule(env ToolEnv, invocation ToolInvocation) Permi
 	return c.admitShell(spec)
 }
 
-func (c ToolConfigRules) admitPath(env ToolEnv, spec ToolSpec, input map[string]any) Permission {
+func (c ToolConfigRules) admitPath(env ToolEnv, spec ToolSpec, input map[string]any) security.Permission {
 	rawPaths := extractToolPath(spec, input)
 	if len(rawPaths) == 0 {
-		return allowAll
+		return security.AllowAll
 	}
 
 	resolved := make([]string, 0, len(rawPaths))
 	for _, rawPath := range rawPaths {
 		realPath, err := pCommon.ResolvePath(rawPath, env.WorkRoot)
 		if err != nil {
-			permission := denyRule("invalid-path", "路径无法解析(格式非法或缺少工作区根)")
+			permission := security.DenyRule(security.DenialRuleInvalidPath, "路径无法解析(格式非法或缺少工作区根)")
 			permission.TargetPath = rawPath
+			permission.Advice = security.InvalidPathAdvice(rawPath, env.WorkRoot)
 			return permission
 		}
 		resolved = append(resolved, realPath)
@@ -157,53 +120,69 @@ func (c ToolConfigRules) admitPath(env ToolEnv, spec ToolSpec, input map[string]
 
 	// deny-path -- 最高优先级,任何工具、模式都不例外
 	if hit, pattern := matchDenyRoot(resolved, c.DenyRoots); hit {
-		permission := denyRuleByIndex("deny-path", c.DenyRoots, pattern)
+		permission := security.DenyRuleByIndex(security.DenialRuleDenyPath, c.DenyRoots, pattern)
 		permission.TargetPath = resolved[0] // 本轮首个被检查的路径
 		permission.Sensitive = true
+		permission.Advice = security.DenyPathAdvice(resolved[0], pattern)
 		return permission
 	}
 
 	// 分级包含性
 	if spec.ReadOnly {
 		// 读类
-		if len(c.ReadRoots) > 0 && !allToolWithinRoots(resolved, c.ReadRoots) {
-			permission := denyRule("read-outside-root", "读取路径不在允许的根内")
-			permission.TargetPath = resolved[0]
-			return permission
+		if len(c.ReadRoots) > 0 {
+			roots := c.readRoots()
+			if len(roots) == 0 {
+				permission := security.DenyRule(security.DenialRuleReadOutsideRoot, "读根配置非法(必须是绝对路径):%s", strings.Join(c.ReadRoots, ","))
+				permission.TargetPath = resolved[0]
+				permission.Advice = security.InvalidRootsAdvice(c.ReadRoots)
+				return permission
+			}
+
+			if !allToolWithinRoots(resolved, roots) {
+				permission := security.DenyRule(security.DenialRuleReadOutsideRoot, "读取路径不在允许的根内")
+				permission.TargetPath = resolved[0]
+				permission.Advice = security.ReadOutsideRootAdvice(resolved[0], roots)
+				return permission
+			}
 		}
 
-		return allowAll
+		return security.AllowAll
 	}
 
 	// 写类,WorkRoots为空时退化为WorkRoot
 	roots := c.writeRoots(env.WorkRoot)
 	if len(roots) == 0 {
-		permission := denyRule("no-write-root", "未配置可写根,且Agent工作区未初始化")
+		permission := security.DenyRule(security.DenialRuleNoWriteRoot, "未配置可写根,且Agent工作区未初始化")
 		permission.TargetPath = resolved[0]
+		permission.Advice = security.NoWriteRootAdvice(resolved[0], env.WorkRoot)
 		return permission
 	}
 
 	if !allToolWithinRoots(resolved, roots) {
-		permission := denyRuleByIndex("write-oudside-root", roots, resolved[0])
+		permission := security.DenyRuleByIndex(security.DenialRuleWriteOutsideRoot, roots, resolved[0])
 		permission.TargetPath = resolved[0]
+		permission.Advice = security.WriteOutsideRootAdvice(resolved[0], roots)
 		return permission
 	}
 
-	return allowAll
+	return security.AllowAll
 }
 
-func (c ToolConfigRules) admitShell(spec ToolSpec) Permission {
+func (c ToolConfigRules) admitShell(spec ToolSpec) security.Permission {
 	// shell-disabled
 	if c.AllowShell || !spec.Shelled {
-		return allowAll
+		return security.AllowAll
 	}
 
 	// 允许 shell,且强制沙箱:只有真的能隔离才放行;否则将会更加危险
 	if c.AutoAllowBashIfSandboxed && c.SandboxEnabled && GetSandboxMgr().Available() {
-		return allowAll
+		return security.AllowAll
 	}
 
-	return denyRule("shell-disabled", "命令执行类工具已经被禁用(allowShell=false)")
+	permission := security.DenyRule(security.DenialRuleShellDisabled, "命令执行类工具已经被禁用(allowShell=false)")
+	permission.Advice = security.ShellDisabledAdvice()
+	return permission
 }
 
 // =============================== private functions & methods for module & class =====================
@@ -240,26 +219,4 @@ func (c ToolConfigRules) readRoots() []string {
 	}
 
 	return roots
-}
-
-// 构造一条拒绝的规则
-func denyRule(rule, format string, args ...any) Permission {
-	return Permission{Rule: rule, Reason: fmt.Sprintf(format, args...)}
-}
-
-func denyRuleByIndex(rule string, roots []string, hit string) Permission {
-	index := -1
-	for i, root := range roots {
-		if root == hit {
-			index = i
-			break
-		}
-	}
-
-	reason := fmt.Sprintf("路径命中禁止访问的根(规则序号:%d/%d)", index, len(roots))
-	return denyRule(rule, reason)
-}
-
-func denyCause(rule string, cause error) Permission {
-	return Permission{Rule: rule, Reason: cause.Error(), Cause: cause}
 }

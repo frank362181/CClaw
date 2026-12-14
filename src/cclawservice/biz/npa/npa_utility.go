@@ -15,28 +15,35 @@ import (
 
 	"my.favorite/cclawservice/biz/common"
 	pCommon "my.favorite/platformutility/common"
+	"my.favorite/platformutility/logging"
 )
 
-// GenerateDocumentNo 根据项目的目录产生档案编号的同时,创建报告存放的目录
-func GenerateDocumentNo(projectDir string, prefix string) string {
+// GenerateDocumentNo 生成档案编号,并在 outputRoot 下创建同名目录作为报告产出目录
+// outputRoot 应为 <workspace>/reports(见 ReportRoot):报告与原始材料必须同级分开
+func GenerateDocumentNo(outputRoot string, prefix string) string {
 	datePart := time.Now().Format("20060102") // 日期格式化
-	projectDir = pCommon.ResolveRealPath(projectDir)
+	outputRoot = strings.TrimSpace(outputRoot)
 	prefix = strings.TrimSpace(prefix)
 
-	if projectDir == "" {
-		return fmt.Sprintf("%s-%s-%s", prefix, datePart, randomSuffix())
+	if outputRoot != "" {
+		outputRoot = pCommon.ResolveRealPath(outputRoot)
+		if err := os.MkdirAll(outputRoot, 0o755); err != nil {
+			logging.LogWarnF("npa: create report root failed: root=%s error=%s", outputRoot, err.Error())
+			return fmt.Sprintf("%s-%s-%s", prefix, datePart, randomSuffix())
+		}
 	}
 
 	for attempt := 0; attempt < 8; attempt++ {
 		candidate := fmt.Sprintf("%s-%s-%s", prefix, datePart, randomSuffix())
-
-		err := os.Mkdir(filepath.Join(projectDir, candidate), 0o755)
-		if err == nil {
+		if outputRoot == "" {
 			return candidate
 		}
 
-		// 目录创建不成功(权限/父目录不存在)时不能无限次重复:回退到纯随机状态
-		if !errors.Is(err, fs.ErrExist) {
+		// Mkdir(不是 MkdirAll):同名的档案目录已存在时会返回 ErrExist,这里要换一个随机后缀重试
+		if err := os.Mkdir(filepath.Join(outputRoot, candidate), 0o755); err == nil {
+			return candidate
+		} else if !errors.Is(err, fs.ErrExist) {
+			// 目录创建不成功(权限/父目录不可写)时不能无限次重复:回退到纯随机状态
 			return candidate
 		}
 	}

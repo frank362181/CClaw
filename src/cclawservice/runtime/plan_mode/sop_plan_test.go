@@ -33,7 +33,7 @@ func npaOutline() []hCommon.SkillSOPStep {
 				"content":  "${draft.text}",
 			}},
 		{ID: "verify", Kind: "check", Needs: []string{"draft"}, Produces: "verify_report", Checks: []string{"no_invention"}},
-		{ID: "evaluate", Kind: "llm", Role: "evaluator", Needs: []string{"draft", "verify_report"}, MaxRounds: 2},
+		{ID: "evaluate", Kind: "llm", Role: "evaluator", Produces: "qc_report", Needs: []string{"draft", "verify_report"}, MaxRounds: 2},
 	}
 }
 

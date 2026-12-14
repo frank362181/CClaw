@@ -103,7 +103,7 @@ tools:
           description: 正文文件路径(UTF-8)。优先于 content；计划执行时传 ${draft.path}，报告再长也不会因参数超限失败
         dir:
           type: string
-          description: 相对 workspace 根的子目录（缺省=reports/）。建议用每案产物子目录，如 “10罗勇兴/reports”
+          description: 报告落盘目录（相对 workspace 根或绝对路径；缺省=reports/）。计划执行时传 ${spec.report_dir}（= <workspace>/reports/<档案号>）；**不要**写进材料目录（如 10罗勇兴/reports），报告必须与原始材料分开
       required:
         - filename
 
@@ -152,7 +152,7 @@ sop-out-lines:
     produces: report_path
     args:
       filename: "${spec.archive_no}_个贷不良资产分析报告_${spec.today}.md"
-      dir: "${spec.project_dir}/reports"
+      dir: "${spec.report_dir}"
       content_file: "${draft.path}"
     max_tries: 2
 
@@ -248,9 +248,10 @@ sop-out-lines:
 ### 第四步：落盘报告（完成后才可以给最终答复）
 
 调用工具 **npa_save_report**，把第 3 步全文放入 `content`：
-`{"filename":"10罗勇兴_个贷不良资产分析报告_YYYY-MM-DD.md","dir":"10罗勇兴/reports","content":"<报告全文 Markdown>"}`
+`{"filename":"NPA-YYYYMMDD-XXXXXX_个贷不良资产分析报告_YYYY-MM-DD.md","dir":"reports/NPA-YYYYMMDD-XXXXXX","content":"<报告全文 Markdown>"}`
 
-- 报告落在 `<bin>/workspace/<dir>/`（即 `.../10罗勇兴/reports/`），返回 `path` 即成功。
+- 报告落在 `<bin>/workspace/reports/<档案号>/`（例：`.../workspace/reports/NPA-20261214-AB12CD/`），返回 `path` 即成功。
+- **不要**把 dir 写成材料目录（如 `10罗勇兴/reports`）：原始材料与报告必须同级分开，否则下一轮 ingest 会把上一次的报告当材料读回来。
 - 只有本步成功返回后，才向用户给出：简短结论摘要 + 报告文件路径。
 
 ## 输出规范
@@ -265,4 +266,4 @@ sop-out-lines:
 - 摄入/抽取产物（按轮隔离，只增不混）：`<bin>/temp/runs/<run_id>/`
   - `parsed_context.json`（第 1 步）· `manifest.json`（材料清单：每份文件 sha256/大小/页数/字符数/需否 OCR）· `extracted_metrics.json`（第 2 步）
   - 2026-09-18 之前的旧扁平产物（`parsed_context_YYYY_MM_DD*.json`）已归档到 `bin/temp/legacy/`，**不要**再当输入（传目录会被拒；传具体文件可以跑，但无法与清单对账）；旧产物为何危险见 `bin/temp/legacy/README.md`
-- 报告落盘：`<bin>/workspace/<档案号>/reports/`（历史报告可能散在档案根目录，仅供人工参考；ingest 已默认跳过 .md）
+- 报告落盘：`<bin>/workspace/reports/<档案号>/`（与材料目录 `workspace/<案件目录>/` 同级分开；历史报告可能散在材料目录下的 reports/ 或档案根目录，仅供人工参考，ingest 已默认跳过 .md）

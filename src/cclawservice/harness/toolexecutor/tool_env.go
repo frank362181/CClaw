@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"my.favorite/cclawservice/harness/security"
 	pCommon "my.favorite/platformutility/common"
 )
 
@@ -77,6 +78,6 @@ func (e ToolEnv) ScriptPath(toolName string) (string, error) {
 	return spec.Script, nil
 }
 
-func (e ToolEnv) AdmitRule(invocation ToolInvocation) Permission {
+func (e ToolEnv) AdmitRule(invocation ToolInvocation) security.Permission {
 	return e.ConfiguredRules.AdmitRule(e, invocation)
 }

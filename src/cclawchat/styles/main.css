@@ -3614,10 +3614,13 @@ body {
 }
 
 .plan-steps {
-    /* 用 max-content 而不是 100%：表格宽度 = 各列定宽之和，
-       余量留在卡片右侧的空白里，各列因此紧贴左侧（100% 会让步骤列把后面几列推到最右边）。 */
-    width: max-content;
-    table-layout: fixed;   /* 固定列宽：内容从"-"变成"2m59s"时列不会跳动 */
+    /* 撑满卡片宽度：余量由「步骤」列吸收（该列 width:auto），
+       类型/预计/实际/状态/路径 五列贴右侧对齐。
+       table-layout 用 auto 而不是 fixed：「类型」列要以**最宽内容**为宽
+       （tool/llm/merge/check 宽度不同），fixed 下只能写死一个固定值。 */
+    width: 100%;
+    min-width: 258px;      /* 保底宽度(步骤列至少 92 + 后五列 34+40+40+26+26)：再窄就由外层横向滚动 */
+    table-layout: auto;
     border-collapse: collapse;
     font-size: 11px;
     line-height: 1.7;
@@ -3640,15 +3643,32 @@ body {
     white-space: nowrap;
 }
 
-/* 列宽按"内容自然宽度"定：步骤 92 / 类型 34 / 预计 40 / 实际 40 / 状态 26 / 路径 26。
-   配合上面的 width:max-content，各列紧贴左侧、宽度稳定，不再由步骤列吞掉余量。 */
-.plan-steps__th-label { width: 92px; }
-.plan-steps__th-kind { width: 34px; }
-.plan-steps__th-num { width: 40px; text-align: right; }
-.plan-steps__th-state { width: 26px; text-align: center; }
-.plan-steps__th-critical { width: 26px; text-align: center; }
+/* 列宽规则：
+   - 步骤: width:auto，吸收表格余量（因此后五列总贴在卡片右侧）
+   - 类型: width:1px + nowrap，让表格按该列**最宽内容**缩到刚好放得下（tool/llm/merge/check）
+   - 预计/实际/状态/路径: 定宽，数值位数变化不挤压邻列 */
+.plan-steps__th-label { width: auto; }
+.plan-steps__th-kind { width: 1px; }
+.plan-steps__th-num { width: 40px; }
+.plan-steps__th-state { width: 26px; }
+.plan-steps__th-critical { width: 26px; }
 
-/* 状态灯（实心圆点）：完成=蓝、执行中=绿；失败/阻塞/跳过按语义区分 */
+/* 除「步骤」列外的列一律右对齐：表头与单元格同一侧，数值/状态/✓ 才能在同一列上对齐。
+   必须带 .plan-steps 前缀：`.plan-steps th` 的权重(0,1,1)高于单个类名(0,1,0)，
+   只写 `.plan-steps__th-num{text-align:right}` 会被上面的 text-align:left 覆盖。 */
+.plan-steps .plan-steps__th-kind,
+.plan-steps .plan-steps__th-num,
+.plan-steps .plan-steps__th-state,
+.plan-steps .plan-steps__th-critical,
+.plan-steps .plan-step__kind,
+.plan-steps .plan-step__num,
+.plan-steps .plan-step__state,
+.plan-steps .plan-step__critical {
+    text-align: right;
+}
+
+/* 状态灯（实心圆点）：完成=蓝、执行中=绿、失败=红、阻塞=橙、降级=黄、跳过=灰
+   降级(内容是占位符,需人工补写)必须与阻塞区分：给它一个单独的黄色 */
 .plan-steps .plan-dot {
     display: inline-block;
     width: 8px;
@@ -3660,8 +3680,8 @@ body {
 .plan-steps .plan-dot.is-done { background: #2F6FEB; }
 .plan-steps .plan-dot.is-running { background: #2F9E5B; }
 .plan-steps .plan-dot.is-failed { background: #C0392B; }
-.plan-steps .plan-dot.is-blocked,
-.plan-steps .plan-dot.is-degraded { background: #E0A03A; }
+.plan-steps .plan-dot.is-blocked { background: #E0A03A; }
+.plan-steps .plan-dot.is-degraded { background: #F2C200; }
 .plan-steps .plan-dot.is-skipped { background: #B9BEC7; }
 
 /* 注意：必须带上 .plan-steps 前缀，否则被上面的 `.plan-steps td` 覆盖 */
@@ -3681,7 +3701,6 @@ body {
 }
 
 .plan-steps .plan-step__num {
-    text-align: right;
     color: var(--color-text-secondary);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -3689,12 +3708,10 @@ body {
 }
 
 .plan-steps .plan-step__state {
-    text-align: right;
     white-space: nowrap;
 }
 
 .plan-steps .plan-step__critical {
-    text-align: center;
     color: var(--color-primary);
     font-weight: 600;
 }

@@ -20,7 +20,7 @@ import (
 	cCommon "my.favorite/cclawservice/common"
 	"my.favorite/cclawservice/common/llmproto"
 	"my.favorite/cclawservice/harness/observatory"
-	"my.favorite/cclawservice/harness/toolexecutor"
+	"my.favorite/cclawservice/harness/security"
 	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/common/hash"
 	"my.favorite/platformutility/logging"
@@ -93,20 +93,21 @@ func ExecProbe(ctx context.Context, negID string, req NegotiationRequest, call l
 	rule := pCommon.BlankString
 	outHead := body
 	payload := body // 回灌给模型的内容;失败时必须替换成可纠正的错误payload
+	advice := security.GenerateEmptyDenialAdvice()
 	if err != nil {
-		//return `{"error":` + pCommon.ReplaceStringWithReplacer(err.Error(), `\`, `\\`, `"`, `\"`, "\n", `\n`) + `}`
 		outcome = observatory.ProbeOutcomeError
 		outHead = err.Error()
 
-		if deniedErr, ok := errors.AsType[*toolexecutor.DeniedError](err); ok {
+		if deniedErr, ok := errors.AsType[*security.DeniedError](err); ok {
 			outcome = observatory.ProbeOutcomeDenied
 			rule = deniedErr.Rule // 例:read-outside-root
+			advice = deniedErr.Advice
 		}
-		payload = probeErrorPayload(rule, err.Error(), req.SystemToolExtraFacts)
+		payload = probeErrorPayload(rule, err.Error(), req.SystemToolExtraFacts, advice)
 	} else if strings.Contains(outHead, `"error"`) {
 		outcome = observatory.ProbeOutcomeError
 		rule = "tool_error_payload"
-		payload = probeErrorPayload(rule, outHead, req.SystemToolExtraFacts)
+		payload = probeErrorPayload(rule, outHead, req.SystemToolExtraFacts, advice)
 	}
 
 	observatory.OnProbe(observatory.ProbeEvent{
@@ -197,23 +198,39 @@ func getIntentionStartToolSchema(skillId string, spec bizCommon.INegotiationSpec
 	}
 }
 
-func probeErrorPayload(rule, message string, extraFact map[string]string) string {
-	materialsRoot := strings.TrimSpace(extraFact["materials_root"])
-
+func probeErrorPayload(rule, message string, extraFact map[string]string, advice security.DenialAdvice) string {
 	payload := map[string]any{
 		"error": message,
 		"rule":  rule,
 	}
 
+	if !advice.Empty() {
+		// 同一口径:允许的根/建议路径/下一步,直接来自 security,避免两处各写一份
+		payload["hint"] = advice.Hint
+		payload["next"] = advice.Next
+		if len(advice.AllowedRoots) > 0 {
+			payload["allowed_roots"] = advice.AllowedRoots
+		}
+		if advice.SuggestPath != pCommon.BlankString {
+			payload["suggest_path"] = advice.SuggestPath
+		}
+
+		if encoded, encodeErr := pCommon.MarshalJson(payload); encodeErr == nil {
+			return encoded
+		}
+	}
+
+	materialsRoot := strings.TrimSpace(extraFact["materials_root"])
 	switch rule {
-	case "read-outside-root", "invalid-path", "write-outside-root", "no-write-root":
+	case security.DenialRuleReadOutsideRoot, security.DenialRuleInvalidPath, security.DenialRuleWriteOutsideRoot,
+		security.DenialRuleNoWriteRoot:
 		payload["hint"] = "path必须位于materials_root之内"
 		if materialsRoot != pCommon.BlankString {
 			payload["materials_root"] = materialsRoot
 
 		}
 		payload["next"] = "用glob的path=materials_root(或其子目录)重新探测一次"
-	case "deny-path":
+	case security.DenialRuleDenyPath:
 		payload["hint"] = "该路径命中禁止访问的根,不要重试统一路径"
 		payload["next"] = "换一个允许的目录;若无可探测目录,直接用 " + IntentionToolStart + " 并decision=need_more_info"
 	default:

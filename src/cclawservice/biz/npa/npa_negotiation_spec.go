@@ -33,13 +33,17 @@ type DdNegotiationSpec struct {
 	fm                hCommon.SkillFrontMatter
 	defaultProjectDir string // force模式下缺省材料目录
 	workRoot          string
+	// materialsRoot 服务级工作区根(<exeDir>/workspace):原始材料与报告产物(reports/)都在这之下。
+	// 报告产出目录由它推导,不从材料目录往下拼 —— 报告不能落在案件材料目录内
+	materialsRoot string
 }
 
-func NewNPANegotiationSpec(fm hCommon.SkillFrontMatter, projectDir string, workRoot string) *DdNegotiationSpec {
+func NewNPANegotiationSpec(fm hCommon.SkillFrontMatter, projectDir string, workRoot string, materialsRoot string) *DdNegotiationSpec {
 	return &DdNegotiationSpec{
 		fm:                fm,
 		defaultProjectDir: projectDir,
 		workRoot:          workRoot,
+		materialsRoot:     materialsRoot,
 	}
 }
 
@@ -181,15 +185,19 @@ func (sn *DdNegotiationSpec) EnsureID(spec myCommon.ISpec, persisted map[string]
 		return spec
 	}
 
-	if strings.TrimSpace(reportSpec.ArchiveNo) != "" {
-		return reportSpec
+	archiveNo := strings.TrimSpace(reportSpec.ArchiveNo)
+	if archiveNo == pCommon.BlankString {
+		archiveNo = strings.TrimSpace(persisted[SpecFieldArchiveNo])
+	}
+	if archiveNo == pCommon.BlankString {
+		// 生成档案号的同时在 <workspace>/reports 下建好同名产出目录
+		archiveNo = GenerateDocumentNo(ReportRoot(sn.materialsRoot), "NPA")
 	}
 
-	if no := strings.TrimSpace(persisted[SpecFieldArchiveNo]); no != "" {
-		return reportSpec.WithField(SpecFieldArchiveNo, no)
-	}
-
-	return reportSpec.WithField(SpecFieldArchiveNo, GenerateDocumentNo(reportSpec.ProjectDir, "NPA"))
+	// report_dir 永远由 workspace 根 + 档案号推导:不进材料目录,续跑时也能算出同一个目录
+	return reportSpec.
+		WithField(SpecFieldArchiveNo, archiveNo).
+		WithField(SpecFieldReportDir, ReportDir(sn.materialsRoot, archiveNo))
 }
 
 func (sn *DdNegotiationSpec) ReadPaths(spec myCommon.ISpec) []string {

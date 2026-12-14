@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -381,7 +380,7 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 		return planModeResult{Decision: planModeDecisionSkip}
 	}
 
-	materialsPath := pCommon.ResolveRealPath(filepath.Join(pCommon.GetExecutableDir(), hCommon.AgentServiceWorkspaceDirName))
+	materialsPath := hCommon.BuildServiceWorkspaceRoot()
 	probeRules := s.toolConfiguredRules
 	detectedPath := pCommon.DetectAbsolutePath(turn.Cmd.Message)
 	probeRules.ReadRoots = plan_mode.GetNegotiationReadPath(materialsPath, detectedPath)
@@ -401,7 +400,7 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 		WorkRoot:  turn.WorkRoot,
 		SkillID:   activeSkillId,
 		SkillDoc:  activeSkillDoc,
-		NegSpec:   biz.GetNegotiationSpec(activeSkillId, activeSkillDoc.FrontMatter, s.chattingConfig, turn.WorkRoot),
+		NegSpec:   biz.GetNegotiationSpec(activeSkillId, activeSkillDoc.FrontMatter, s.chattingConfig, turn.WorkRoot, materialsPath),
 		Sink:      sink,
 		Rules:     s.toolConfiguredRules,
 

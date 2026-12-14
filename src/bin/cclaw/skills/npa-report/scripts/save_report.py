@@ -6,21 +6,25 @@ save_report.py —— 报告/长文本落盘工具（npa-report 技能）
 把 LLM 撰写好的报告（Markdown 等）保存到工作区文件，返回实际保存路径。
 
 默认保存到 <bin>/workspace/reports/<filename>（bin = 脚本向上最近名为 bin 的目录，
-即服务可执行目录）；用 dir 指定相对 workspace 根的子目录时以调用方为准，
-建议落在每案的产物子目录，如 dir="10罗勇兴/reports"。
+即服务可执行目录）。每案的建议落点是 <bin>/workspace/reports/<档案号>/，
+即 dir="reports/NPA-20261214-XXXXXX" 或直接传 Go 侧算好的 ${spec.report_dir}。
 
-为什么默认进 reports/：报告是“产物”不是“材料”。若与原始材料混在同一目录，
+为什么进 reports/：报告是“产物”不是“材料”。若与原始材料混在同一目录，
 下一轮 npa_ingest 把整个 case 目录当输入时会把自己上次写的报告读回来当证据，
 旧结论被当成既有事实反复强化（ingest 侧也会默认跳过 .md 与 reports/，两道保险）。
 
+边界：dir 可以是相对 workspace 根的路径，也可以是绝对路径（计划执行时传
+${spec.report_dir}），但解析后的落点必须仍在 <bin>/workspace 之内 —— 报告不能写到
+workspace 之外，也不该写进材料目录（由调用方的 spec 保证）。
+
 调用方式（CClaw 脚本执行器约定：参数 JSON 经 stdin 传入）:
   # 推荐：正文按文件路径传入（报告可任意长，不受参数体积上限影响）
-  echo '{"filename":"10罗勇兴_个贷不良资产分析报告_2026-09-07.md",
-         "dir":"10罗勇兴/reports",
+  echo '{"filename":"NPA-20261214-AB12CD_个贷不良资产分析报告_2026-12-14.md",
+         "dir":"reports/NPA-20261214-AB12CD",
          "content_file":"/var/folders/…/cclaw-plan/<turn>/draft.md"}' | python3 scripts/save_report.py
 
   # 兼容：短内容可直接内联（受执行器参数体积上限约束，默认 4MB）
-  echo '{"filename":"备注.md","dir":"10罗勇兴/reports","content":"# 短文档…"}' \
+  echo '{"filename":"备注.md","dir":"reports","content":"# 短文档…"}' \
     | python3 scripts/save_report.py
 
 参数优先级：content_file > content（两者至少给一个）。
@@ -113,6 +117,23 @@ def _read_content(args):
     return str(content), "content"
 
 
+def _resolve_target_dir(sub):
+    """把 dir 解析成落盘目录。
+
+    dir 可以是相对 workspace 根的路径（推荐，如 reports/NPA-20261214-XXXXXX），
+    也可以是绝对路径（计划执行时传 spec.report_dir）。两种情况解析后的落点
+    都必须在 <bin>/workspace 之内：报告不允许写到工作区之外。
+    """
+    workspace = _workspace_root().resolve()
+    target = (workspace / sub).resolve() if sub else (workspace / GENERATED_REPORT_DIR).resolve()
+
+    if target != workspace and workspace not in target.parents:
+        raise ValueError(
+            "dir 必须落在 workspace 之内(workspace=%s): %s" % (workspace, sub)
+        )
+    return target
+
+
 def save_report(args):
     filename = str(args.get("filename") or "").strip()
     if not filename:
@@ -124,7 +145,7 @@ def save_report(args):
     if not sub:
         # 缺省落在 <workspace>/reports/：报告与“材料”分开放，避免被下一轮 ingest 当材料读回来
         sub = GENERATED_REPORT_DIR
-    target_dir = _workspace_root() / sub
+    target_dir = _resolve_target_dir(sub)
     target_dir.mkdir(parents=True, exist_ok=True)
 
     # 防路径穿越：filename 只取 basename
@@ -182,6 +203,7 @@ def selftest():
         assert payload["source"] == "content", payload
         # 反斜杠/点号清理正确性
         assert Path(payload["name"]).name == payload["name"] and payload["name"] == "跳出.md"
+        Path(payload["path"]).unlink(missing_ok=True)  # 别把 selftest 的产物留在真实 workspace 里
 
         # content_file：按路径读取正文（超过参数体积上限的报告走这条路）
         draft = base / "draft.md"
@@ -201,6 +223,16 @@ def selftest():
             raise AssertionError("missing content_file should fail")
         except ValueError as exc:
             assert "content_file 不存在" in str(exc), exc
+
+        # 落点必须在 workspace 之内：绝对路径（spec.report_dir）放行，越界一律拒绝
+        inside = _workspace_root() / GENERATED_REPORT_DIR / "_selftest_archive"
+        assert _resolve_target_dir(str(inside)) == inside.resolve()
+        for outside in ("../escape", "/etc/cclaw", str(base)):
+            try:
+                _resolve_target_dir(outside)
+                raise AssertionError("dir 越界应被拒绝: %s" % outside)
+            except ValueError as exc:
+                assert "workspace" in str(exc), exc
     print("selftest ok (%s v%s)" % (TOOL_NAME, VERSION))
 
 

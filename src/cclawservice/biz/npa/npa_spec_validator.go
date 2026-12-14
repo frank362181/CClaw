@@ -29,6 +29,7 @@ type SpecSchema struct {
 func NormalizeReportSpec(spec ReportSpec, fm hCommon.SkillFrontMatter) ReportSpec {
 	normalizedSpec := ReportSpec{
 		ProjectDir: strings.TrimSpace(spec.ProjectDir),
+		ReportDir:  strings.TrimSpace(spec.ReportDir),
 		ArchiveNo:  strings.ToUpper(strings.TrimSpace(spec.ArchiveNo)),
 		ReportKind: strings.TrimSpace(spec.ReportKind),
 		OCR:        strings.ToLower(strings.TrimSpace(spec.OCR)),
@@ -54,13 +55,51 @@ func NormalizeReportSpec(spec ReportSpec, fm hCommon.SkillFrontMatter) ReportSpe
 func ValidateReportSpec(spec ReportSpec, fm hCommon.SkillFrontMatter) []SpecIssue {
 	skillSchema := parseSpecSchema(fm.Schema)
 
-	issues := make([]SpecIssue, 0, 4)
+	issues := make([]SpecIssue, 0, 5)
 	issues = append(issues, validateProjectDir(spec.ProjectDir, skillSchema)...)
+	issues = append(issues, validateReportDir(spec.ReportDir, spec.ProjectDir)...)
 	issues = append(issues, validateReportKind(spec.ReportKind, skillSchema)...)
 	issues = append(issues, validateArchiveNo(spec.ArchiveNo, skillSchema)...)
 	issues = append(issues, validateOCR(spec.OCR)...)
 
 	return issues
+}
+
+// validateReportDir 报告产出目录:系统字段,协商阶段还没有(由 EnsureID 补齐),所以为空不算错;
+// 一旦有值就必须是绝对路径,且不得落在材料目录之内 ——
+// 报告混进材料目录,下一轮 ingest 会把上一次生成的报告当材料读回来(自我污染)。
+func validateReportDir(reportDir, projectDir string) []SpecIssue {
+	dir := strings.TrimSpace(reportDir)
+	if dir == pCommon.BlankString {
+		return nil
+	}
+
+	if !filepath.IsAbs(dir) {
+		return []SpecIssue{{Field: SpecFieldReportDir, Detail: "必须是绝对路径:" + dir}}
+	}
+
+	if withinDir(projectDir, dir) {
+		return []SpecIssue{{Field: SpecFieldReportDir, Detail: "报告目录不能落在材料目录内:" + dir}}
+	}
+
+	return nil
+}
+
+// withinDir child 是否落在 parent 之内(含相等)。只做路径字符串比较,不依赖文件系统
+func withinDir(parent, child string) bool {
+	p := filepath.Clean(strings.TrimSpace(parent))
+	c := filepath.Clean(strings.TrimSpace(child))
+	if p == pCommon.BlankString || c == pCommon.BlankString {
+		return false
+	}
+	if !filepath.IsAbs(p) || !filepath.IsAbs(c) {
+		return false
+	}
+	if p == c {
+		return true
+	}
+
+	return strings.HasPrefix(c, p+string(filepath.Separator))
 }
 
 // WalkMaterial 供测试/调试使用

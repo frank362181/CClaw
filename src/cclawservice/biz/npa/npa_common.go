@@ -7,15 +7,19 @@ import (
 
 // 单字段保留的上限长度:超长字段进registry没有意义,还会撑爆日志
 const (
-	maxFieldLength            = 512
-	defaultSopLLMFileCapacity = 12000 // 单个材料文件上限 (rune)
+	maxFieldLength = 512
 )
 
 const (
-	SpecFieldProjectDir = "project_dir" // 材料目录
+	SpecFieldProjectDir = "project_dir" // 材料目录(原始材料,只读输入)
+	SpecFieldReportDir  = "report_dir"  // 报告产出目录(系统生成:<workspace>/reports/<archive_no>)
 	SpecFieldArchiveNo  = "archive_no"  // 档案号
 	SpecFieldReportKind = "report_kind" // 报告类型
 	SpecFieldOCR        = "ocr"         // OCR模式
+
+	// ReportDirName 报告产出根目录名:位于 workspace 根下,与案件材料目录同级。
+	// 必须与 skills/npa-report/scripts/*.py 里的 GENERATED_REPORT_DIR 保持一致
+	ReportDirName = "reports"
 
 	SpecDateLayout = "2006-01-02" // 日期格式
 

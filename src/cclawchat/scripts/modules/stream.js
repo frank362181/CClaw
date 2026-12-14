@@ -1,6 +1,6 @@
 import { API } from './api.js';
 import { State } from './state.js';
-import { ChatPage } from './chat.js?v=20261213r';
+import { ChatPage } from './chat.js?v=20261214d';
 import { genId } from '../utils/helper.js';
 import { STATUS } from './codes.js';
 

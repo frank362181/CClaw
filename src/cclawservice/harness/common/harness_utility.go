@@ -61,6 +61,11 @@ func ConvertBasicTools2Map(fm SkillFrontMatter) map[string]struct{} {
 	return knownTools
 }
 
+// BuildServiceWorkspaceRoot 服务级工作区根:<exeDir>/workspace
+func BuildServiceWorkspaceRoot() string {
+	return pCommon.ResolveRealPath(filepath.Join(pCommon.GetExecutableDir(), AgentServiceWorkspaceDirName))
+}
+
 // BuildAgentBootstrapRoot 根据agent的信息构建agent的工作目录
 // 安全:agent_dir 必须为合法相对路径,防止工作区根逃出 <exeDir>/workspace。
 func BuildAgentBootstrapRoot(agent dataobject.TAgent) (string, bool) {
