@@ -21,8 +21,7 @@ import (
 	"sort"
 	"strings"
 
-	bizCommon "my.favorite/cclawservice/biz/common"
-	pCommon "my.favorite/platformutility/common"
+	"my.favorite/cclawservice/biz/common"
 )
 
 const (
@@ -73,7 +72,7 @@ type parsedContextPayload struct {
 	} `json:"documents"`
 }
 
-func BuildSectionMaterialDigest(section string, materials map[string]bizCommon.Artifact, budget int) (string, int) {
+func BuildSectionMaterialDigest(section string, materials map[string]common.Artifact, budget int) (string, int) {
 	if budget <= 0 || budget > sectionMaterialBudget {
 		budget = sectionMaterialBudget
 	}
@@ -138,7 +137,7 @@ func BuildSectionMaterialDigest(section string, materials map[string]bizCommon.A
 				limit = sectionPerDocCapacity
 			}
 
-			text := pCommon.TruncateRunes(doc.Text, limit, "")
+			text := common.TruncateRunes(doc.Text, limit, "")
 			header := "\n## [" + name + ":" + doc.File + "]\n"
 			sb.WriteString(header)
 			sb.WriteString(text)
@@ -151,12 +150,12 @@ func BuildSectionMaterialDigest(section string, materials map[string]bizCommon.A
 }
 
 // loadMaterialDocs 把 parsed_context 产物拆成"一份文件一段正文"
-func loadMaterialDocs(artifact bizCommon.Artifact) []materialDoc {
+func loadMaterialDocs(artifact common.Artifact) []materialDoc {
 	path := strings.TrimSpace(artifact.AbsolutePath)
-	if path == pCommon.BlankString || !strings.EqualFold(filepath.Ext(path), ".json") {
+	if path == common.BizBlankString || !strings.EqualFold(filepath.Ext(path), ".json") {
 		// 非 JSON 语料：整体作为一份，仍可被预算/关键词流程处理
 		body := materialText(artifact, 0)
-		if strings.TrimSpace(body) == pCommon.BlankString {
+		if strings.TrimSpace(body) == common.BizBlankString {
 			return nil
 		}
 		return []materialDoc{{File: artifact.Name, Text: body}}
@@ -176,7 +175,7 @@ func loadMaterialDocs(artifact bizCommon.Artifact) []materialDoc {
 	for idx, doc := range payload.Documents {
 		var sb strings.Builder
 		for _, page := range doc.Context {
-			if strings.TrimSpace(page.Content) == pCommon.BlankString {
+			if strings.TrimSpace(page.Content) == common.BizBlankString {
 				continue
 			}
 			sb.WriteString(fmt.Sprintf("[p%d] ", page.Page)) // 写入页码
@@ -185,12 +184,12 @@ func loadMaterialDocs(artifact bizCommon.Artifact) []materialDoc {
 		}
 
 		text := strings.TrimSpace(sb.String())
-		if text == pCommon.BlankString {
+		if text == common.BizBlankString {
 			continue
 		}
 
 		file := strings.TrimSpace(doc.File)
-		if file == pCommon.BlankString {
+		if file == common.BizBlankString {
 			file = strings.TrimSpace(doc.Name)
 		}
 		docs = append(docs, materialDoc{File: file, Text: text, Order: idx})
@@ -227,7 +226,7 @@ func selectSectionDocs(docs []materialDoc, keywords []string, budget, perDocCap 
 		}
 
 		limited := doc
-		limited.Text = pCommon.TruncateRunes(doc.Text, perDocCap, "")
+		limited.Text = common.TruncateRunes(doc.Text, perDocCap, "")
 		if strings.TrimSpace(limited.Text) == "" {
 			continue
 		}
@@ -310,7 +309,7 @@ func selectMaterialDocs(docs []materialDoc, keywords []string, budget, perDocCap
 			limit = perDocCap
 		}
 
-		body := pCommon.TruncateRunes(doc.Text, limit, "")
+		body := common.TruncateRunes(doc.Text, limit, "")
 		if strings.TrimSpace(body) == "" {
 			continue
 		}
@@ -338,7 +337,7 @@ func scoreMaterialDoc(doc materialDoc, keywords []string) int {
 
 	score := 0
 	for _, keyword := range keywords {
-		if keyword == pCommon.BlankString {
+		if keyword == common.BizBlankString {
 			continue
 		}
 		lower := strings.ToLower(keyword)

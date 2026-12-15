@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	bizCommon "my.favorite/cclawservice/biz/common"
+	"my.favorite/cclawservice/biz/common"
 )
 
 const (
@@ -25,11 +25,11 @@ const (
 
 type NReportContentPolicy struct{}
 
-var _ bizCommon.ISopContentPolicy = NReportContentPolicy{}
+var _ common.ISopContentPolicy = NReportContentPolicy{}
 
-func NewReportContentPolicy() bizCommon.ISopContentPolicy { return NReportContentPolicy{} }
+func NewReportContentPolicy() common.ISopContentPolicy { return NReportContentPolicy{} }
 
-func (NReportContentPolicy) DigestMaterials(req bizCommon.SopDigestRequest) (string, int) {
+func (NReportContentPolicy) DigestMaterials(req common.SopDigestRequest) (string, int) {
 	return BuildSectionMaterialDigest(req.Section, req.Materials, req.Budget)
 }
 
@@ -48,16 +48,16 @@ func (NReportContentPolicy) SectionOutputBudgetTokens(section string) int {
 func (NReportContentPolicy) RoleSystemPrompt(role string) string { return GetNPARoleStringPrompt(role) }
 
 // TaskInstruction 尽调报告的写作契约(原 runtime/common.BuildLLMTaskRequest 里的硬编码段落)
-func (NReportContentPolicy) TaskInstruction(req bizCommon.SopTaskInstructionRequest) string {
+func (NReportContentPolicy) TaskInstruction(req common.SopTaskInstructionRequest) string {
 	var sb strings.Builder
 	sb.WriteString("本次任务：")
-	if req.Section != bizCommon.BizBlankString {
+	if req.Section != common.BizBlankString {
 		sb.WriteString("撰写报告章节「" + GetSectionTitle(req.Section) + "」")
 	} else {
 		sb.WriteString("执行 " + req.Action + " 任务")
 	}
 	sb.WriteString("\n")
-	if req.Produces != bizCommon.BizBlankString {
+	if req.Produces != common.BizBlankString {
 		sb.WriteString("产物名：" + req.Produces + "\n")
 	}
 	if len(req.Needs) > 0 {
@@ -89,49 +89,49 @@ func (NReportContentPolicy) TaskInstruction(req bizCommon.SopTaskInstructionRequ
 
 type ReportDisplayPolicy struct{}
 
-var _ bizCommon.IPlanDisplayPolicy = ReportDisplayPolicy{}
+var _ common.IPlanDisplayPolicy = ReportDisplayPolicy{}
 
-func NewReportDisplayPolicy() bizCommon.IPlanDisplayPolicy { return ReportDisplayPolicy{} }
+func NewReportDisplayPolicy() common.IPlanDisplayPolicy { return ReportDisplayPolicy{} }
 
-func (ReportDisplayPolicy) MaterialsRoot(spec bizCommon.ISpec) string {
+func (ReportDisplayPolicy) MaterialsRoot(spec common.ISpec) string {
 	if spec == nil {
-		return bizCommon.BizBlankString
+		return common.BizBlankString
 	}
 	return strings.TrimSpace(spec.Fields()["project_dir"])
 }
 
-func (ReportDisplayPolicy) Headers(spec bizCommon.ISpec) []bizCommon.PlanDisplayField {
+func (ReportDisplayPolicy) Headers(spec common.ISpec) []common.PlanDisplayField {
 	if spec == nil {
 		return nil
 	}
 
 	fields := spec.Fields()
 	archiveNo := strings.TrimSpace(fields["archive_no"])
-	if archiveNo == bizCommon.BizBlankString {
+	if archiveNo == common.BizBlankString {
 		archiveNo = "(未指定)"
 	}
 
-	headers := []bizCommon.PlanDisplayField{
+	headers := []common.PlanDisplayField{
 		{Key: "archive_no", Label: "档案号", Value: archiveNo},
 	}
-	if kind := strings.TrimSpace(fields["report_kind"]); kind != bizCommon.BizBlankString {
-		headers = append(headers, bizCommon.PlanDisplayField{Key: "report_kind", Label: "类型", Value: kind})
+	if kind := strings.TrimSpace(fields["report_kind"]); kind != common.BizBlankString {
+		headers = append(headers, common.PlanDisplayField{Key: "report_kind", Label: "类型", Value: kind})
 	}
 
 	return headers
 }
 
-func (ReportDisplayPolicy) TaskHeaders(spec bizCommon.ISpec) map[string]string { return nil }
+func (ReportDisplayPolicy) TaskHeaders(spec common.ISpec) map[string]string { return nil }
 
 // ============================ 检查器 ============================
 
 type ReportChecker struct{}
 
-var _ bizCommon.ISOPChecker = (*ReportChecker)(nil)
+var _ common.ISOPChecker = (*ReportChecker)(nil)
 
-func NewReportChecker() bizCommon.ISOPChecker { return &ReportChecker{} }
+func NewReportChecker() common.ISOPChecker { return &ReportChecker{} }
 
-func (ReportChecker) RunCheck(ctx context.Context, req bizCommon.CheckTaskRequest) []bizCommon.CheckTaskResponse {
+func (ReportChecker) RunCheck(ctx context.Context, req common.CheckTaskRequest) []common.CheckTaskResponse {
 	draft := materialRaw(req.Materials["draft"], 0)
 
 	metricsText := materialText(req.Materials["extracted_metrics"], 0)
@@ -150,9 +150,9 @@ func (ReportChecker) RunCheck(ctx context.Context, req bizCommon.CheckTaskReques
 		Spec:        req.Spec,
 	})
 
-	out := make([]bizCommon.CheckTaskResponse, 0, len(findings))
+	out := make([]common.CheckTaskResponse, 0, len(findings))
 	for _, f := range findings {
-		out = append(out, bizCommon.CheckTaskResponse{
+		out = append(out, common.CheckTaskResponse{
 			Code:   f.Code,
 			Detail: f.Detail,
 			Fail:   f.Fail,
@@ -165,13 +165,13 @@ func (ReportChecker) RunCheck(ctx context.Context, req bizCommon.CheckTaskReques
 
 // ============================ 材料读取(原 plan_mode 私有函数迁入) ============================
 
-func materialText(artifact bizCommon.Artifact, limit int) string {
+func materialText(artifact common.Artifact, limit int) string {
 	raw := strings.TrimSpace(artifact.Context)
-	if raw == bizCommon.BizBlankString && artifact.AbsolutePath != bizCommon.BizBlankString {
+	if raw == common.BizBlankString && artifact.AbsolutePath != common.BizBlankString {
 		data, err := os.ReadFile(artifact.AbsolutePath)
 		if err == nil {
 			if strings.EqualFold(filepath.Ext(artifact.AbsolutePath), ".json") {
-				raw = bizCommon.FlattenJSONEx(data)
+				raw = common.FlattenJSONEx(data)
 			} else {
 				raw = string(data)
 			}
@@ -183,21 +183,21 @@ func materialText(artifact bizCommon.Artifact, limit int) string {
 	}
 
 	if len([]rune(raw)) > limit {
-		raw = bizCommon.TruncateRunes(raw, limit, bizCommon.TruncatedMarker)
+		raw = common.TruncateRunes(raw, limit, common.TruncatedMarker)
 	}
 
 	return raw
 }
 
-func materialRaw(artifact bizCommon.Artifact, limit int) string {
+func materialRaw(artifact common.Artifact, limit int) string {
 	raw := strings.TrimSpace(artifact.Context)
-	if artifact.AbsolutePath != bizCommon.BizBlankString {
+	if artifact.AbsolutePath != common.BizBlankString {
 		if data, err := os.ReadFile(artifact.AbsolutePath); err == nil {
 			raw = string(data)
 		}
 	}
 	if limit > 0 && len([]rune(raw)) > limit {
-		raw = bizCommon.TruncateRunes(raw, limit, bizCommon.TruncatedMarker)
+		raw = common.TruncateRunes(raw, limit, common.TruncatedMarker)
 	}
 
 	return raw

@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"my.favorite/cclawservice/biz/common"
-	pCommon "my.favorite/platformutility/common"
 )
 
 const (
@@ -67,7 +66,7 @@ func MaterialsManifestChecker(fields map[string]string) []Finding {
 	if needOCR := strings.TrimSpace(fields["summary.files_need_ocr"]); needOCR != "" {
 		findings = append(findings, Finding{
 			Code:   "ocr_required",
-			Detail: "OCR required: " + pCommon.TruncateRunes(needOCR, 200, common.TruncatedMarker),
+			Detail: "OCR required: " + common.TruncateRunes(needOCR, 200, common.TruncatedMarker),
 		})
 	}
 

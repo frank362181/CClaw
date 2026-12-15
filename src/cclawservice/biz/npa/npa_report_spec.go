@@ -9,8 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	myCommon "my.favorite/cclawservice/biz/common"
-	pCommon "my.favorite/platformutility/common"
+	"my.favorite/cclawservice/biz/common"
 )
 
 // ReportSpec 需求规约
@@ -26,8 +25,8 @@ type ReportSpec struct {
 // ReportRoot 报告产出的根目录:<workspace>/reports
 func ReportRoot(workspaceRoot string) string {
 	root := strings.TrimSpace(workspaceRoot)
-	if root == pCommon.BlankString {
-		return pCommon.BlankString
+	if root == common.BizBlankString {
+		return common.BizBlankString
 	}
 
 	return filepath.Join(root, ReportDirName)
@@ -37,8 +36,8 @@ func ReportRoot(workspaceRoot string) string {
 func ReportDir(workspaceRoot, archiveNo string) string {
 	root := ReportRoot(workspaceRoot)
 	no := strings.TrimSpace(archiveNo)
-	if root == pCommon.BlankString || no == pCommon.BlankString {
-		return pCommon.BlankString
+	if root == common.BizBlankString || no == common.BizBlankString {
+		return common.BizBlankString
 	}
 
 	return filepath.Join(root, no)
@@ -50,7 +49,7 @@ func (r ReportSpec) NormalizePaths(workRoot string) ReportSpec {
 		return r
 	}
 
-	resolved, err := pCommon.ResolvePath(raw, workRoot)
+	resolved, err := common.ResolvePath(raw, workRoot)
 	if err != nil || strings.TrimSpace(resolved) == "" {
 		return r
 	}
@@ -71,7 +70,7 @@ func (r ReportSpec) Fields() map[string]string {
 	}
 }
 
-func (r ReportSpec) WithField(key, value string) myCommon.ISpec {
+func (r ReportSpec) WithField(key, value string) common.ISpec {
 	fields := r.Fields()
 	if key == "" {
 		return r
@@ -105,4 +104,4 @@ func (r ReportSpec) Brief() string {
 		r.ProjectDir, r.ReportDir, archiveNo, r.ReportKind, r.OCR)
 }
 
-var _ myCommon.ISpec = ReportSpec{}
+var _ common.ISpec = ReportSpec{}

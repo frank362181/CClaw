@@ -18,7 +18,7 @@ import (
 	"sort"
 	"strings"
 
-	pCommon "my.favorite/platformutility/common"
+	"my.favorite/cclawservice/biz/common"
 )
 
 const (
@@ -78,7 +78,7 @@ func ExtractToolArtifact(toolName, raw string) (ToolArtifact, error) {
 	}
 
 	fields := make(map[string]string, 16)
-	pCommon.FlattenJSON("", payload, maxFieldLength, fields)
+	common.FlattenJSON("", payload, maxFieldLength, fields)
 
 	// 派生字段:需要OCR的父亲目录
 	fields["ocr_files"] = ocrFilesFromPayload(payload)

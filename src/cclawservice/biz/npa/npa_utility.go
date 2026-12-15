@@ -14,7 +14,6 @@ import (
 	"unicode"
 
 	"my.favorite/cclawservice/biz/common"
-	pCommon "my.favorite/platformutility/common"
 	"my.favorite/platformutility/logging"
 )
 
@@ -26,7 +25,7 @@ func GenerateDocumentNo(outputRoot string, prefix string) string {
 	prefix = strings.TrimSpace(prefix)
 
 	if outputRoot != "" {
-		outputRoot = pCommon.ResolveRealPath(outputRoot)
+		outputRoot = common.ResolveRealPath(outputRoot)
 		if err := os.MkdirAll(outputRoot, 0o755); err != nil {
 			logging.LogWarnF("npa: create report root failed: root=%s error=%s", outputRoot, err.Error())
 			return fmt.Sprintf("%s-%s-%s", prefix, datePart, randomSuffix())

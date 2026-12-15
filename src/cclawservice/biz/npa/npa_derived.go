@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	pCommon "my.favorite/platformutility/common"
+	"my.favorite/cclawservice/biz/common"
 )
 
 const (
@@ -78,7 +78,7 @@ var (
 // canonicalDerivedLabels 把任意标签解析成统一口径集合（去重、稳定顺序）
 func canonicalDerivedLabels(label string) []string {
 	label = strings.TrimSpace(label)
-	if label == pCommon.BlankString {
+	if label == common.BizBlankString {
 		return nil
 	}
 
@@ -92,7 +92,7 @@ func canonicalDerivedLabels(label string) []string {
 		}
 	}
 
-	return pCommon.NormalizeStrings(out)
+	return common.NormalizeStrings(out)
 }
 
 // 派生指标复算

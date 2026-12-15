@@ -14,9 +14,8 @@ import (
 	"fmt"
 	"strings"
 
-	myCommon "my.favorite/cclawservice/biz/common"
+	"my.favorite/cclawservice/biz/common"
 	hCommon "my.favorite/cclawservice/harness/common"
-	pCommon "my.favorite/platformutility/common"
 )
 
 // negotiationArgument 协商产出的参数
@@ -47,7 +46,7 @@ func NewNPANegotiationSpec(fm hCommon.SkillFrontMatter, projectDir string, workR
 	}
 }
 
-var _ myCommon.INegotiationSpec = (*DdNegotiationSpec)(nil)
+var _ common.INegotiationSpec = (*DdNegotiationSpec)(nil)
 
 func (sn *DdNegotiationSpec) ParamsSchema() map[string]any {
 	properties := map[string]any{
@@ -90,7 +89,7 @@ func (sn *DdNegotiationSpec) Guard() string {
 
 func (sn *DdNegotiationSpec) DecodeParams(raw json.RawMessage) (any, error) {
 	var arg negotiationArgument
-	if err := pCommon.UnmarshalJson(string(raw), &arg); err != nil {
+	if err := common.UnmarshalJson(string(raw), &arg); err != nil {
 		return nil, fmt.Errorf("unmarshal negotiationArgument: %w", err)
 	}
 
@@ -101,7 +100,7 @@ func (sn *DdNegotiationSpec) DecodeParams(raw json.RawMessage) (any, error) {
 	}, nil
 }
 
-func (sn *DdNegotiationSpec) ToSpec(raw any, fm hCommon.SkillFrontMatter) (myCommon.ISpec, bool) {
+func (sn *DdNegotiationSpec) ToSpec(raw any, fm hCommon.SkillFrontMatter) (common.ISpec, bool) {
 	decoded, ok := raw.(ReportSpec)
 	if !ok {
 		return nil, false
@@ -110,7 +109,7 @@ func (sn *DdNegotiationSpec) ToSpec(raw any, fm hCommon.SkillFrontMatter) (myCom
 	return NormalizeReportSpec(decoded.NormalizePaths(sn.workRoot), fm), true
 }
 
-func (sn *DdNegotiationSpec) Validate(spec myCommon.ISpec, fm hCommon.SkillFrontMatter) []string {
+func (sn *DdNegotiationSpec) Validate(spec common.ISpec, fm hCommon.SkillFrontMatter) []string {
 	reportSpec, ok := spec.(ReportSpec)
 	if !ok {
 		return []string{"内部错误:需求规约类型不匹配"}
@@ -129,7 +128,7 @@ func (sn *DdNegotiationSpec) Validate(spec myCommon.ISpec, fm hCommon.SkillFront
 	return lines
 }
 
-func (sn *DdNegotiationSpec) Default(fm hCommon.SkillFrontMatter) (myCommon.ISpec, []string) {
+func (sn *DdNegotiationSpec) Default(fm hCommon.SkillFrontMatter) (common.ISpec, []string) {
 	candidate := NormalizeReportSpec(ReportSpec{
 		ProjectDir: sn.defaultProjectDir,
 		ReportKind: DefaultReportKind,
@@ -179,17 +178,17 @@ func (sn *DdNegotiationSpec) FormatIssuesForUser(issues []string) string {
 	return strings.Join(lines, "\n")
 }
 
-func (sn *DdNegotiationSpec) EnsureID(spec myCommon.ISpec, persisted map[string]string) myCommon.ISpec {
+func (sn *DdNegotiationSpec) EnsureID(spec common.ISpec, persisted map[string]string) common.ISpec {
 	reportSpec, ok := spec.(ReportSpec)
 	if !ok {
 		return spec
 	}
 
 	archiveNo := strings.TrimSpace(reportSpec.ArchiveNo)
-	if archiveNo == pCommon.BlankString {
+	if archiveNo == common.BizBlankString {
 		archiveNo = strings.TrimSpace(persisted[SpecFieldArchiveNo])
 	}
-	if archiveNo == pCommon.BlankString {
+	if archiveNo == common.BizBlankString {
 		// 生成档案号的同时在 <workspace>/reports 下建好同名产出目录
 		archiveNo = GenerateDocumentNo(ReportRoot(sn.materialsRoot), "NPA")
 	}
@@ -200,7 +199,7 @@ func (sn *DdNegotiationSpec) EnsureID(spec myCommon.ISpec, persisted map[string]
 		WithField(SpecFieldReportDir, ReportDir(sn.materialsRoot, archiveNo))
 }
 
-func (sn *DdNegotiationSpec) ReadPaths(spec myCommon.ISpec) []string {
+func (sn *DdNegotiationSpec) ReadPaths(spec common.ISpec) []string {
 	reportSpec, ok := spec.(ReportSpec)
 	if !ok {
 		return nil

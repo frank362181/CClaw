@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"my.favorite/cclawservice/biz/common"
 	hCommon "my.favorite/cclawservice/harness/common"
-	pCommon "my.favorite/platformutility/common"
 )
 
 type SpecSchema struct {
@@ -70,7 +70,7 @@ func ValidateReportSpec(spec ReportSpec, fm hCommon.SkillFrontMatter) []SpecIssu
 // 报告混进材料目录,下一轮 ingest 会把上一次生成的报告当材料读回来(自我污染)。
 func validateReportDir(reportDir, projectDir string) []SpecIssue {
 	dir := strings.TrimSpace(reportDir)
-	if dir == pCommon.BlankString {
+	if dir == common.BizBlankString {
 		return nil
 	}
 
@@ -89,7 +89,7 @@ func validateReportDir(reportDir, projectDir string) []SpecIssue {
 func withinDir(parent, child string) bool {
 	p := filepath.Clean(strings.TrimSpace(parent))
 	c := filepath.Clean(strings.TrimSpace(child))
-	if p == pCommon.BlankString || c == pCommon.BlankString {
+	if p == common.BizBlankString || c == common.BizBlankString {
 		return false
 	}
 	if !filepath.IsAbs(p) || !filepath.IsAbs(c) {
@@ -251,7 +251,7 @@ func validateProjectDir(dir string, skillSchema SpecSchema) []SpecIssue {
 }
 
 func validateArchiveNo(archiveNo string, _ SpecSchema) []SpecIssue {
-	if strings.TrimSpace(archiveNo) == pCommon.BlankString {
+	if strings.TrimSpace(archiveNo) == common.BizBlankString {
 		return nil
 	}
 
