@@ -14,43 +14,74 @@ import (
 	"unicode"
 
 	"my.favorite/cclawservice/biz/common"
-	"my.favorite/platformutility/logging"
 )
 
-// GenerateDocumentNo 生成档案编号,并在 outputRoot 下创建同名目录作为报告产出目录
-// outputRoot 应为 <workspace>/reports(见 ReportRoot):报告与原始材料必须同级分开
-func GenerateDocumentNo(outputRoot string, prefix string) string {
+// 创建报告目录
+func ensureReportDir(reportDir string) error {
+	dir := strings.TrimSpace(reportDir)
+	if dir == common.BizBlankString {
+		return nil
+	}
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create report directory: %w", err)
+	}
+
+	return nil
+}
+
+// reportRoot 报告产出的根目录:<workspace>/reports
+func reportRoot(workspaceRoot string) string {
+	root := strings.TrimSpace(workspaceRoot)
+	if root == common.BizBlankString {
+		return common.BizBlankString
+	}
+
+	return filepath.Join(root, ReportDirName)
+}
+
+// reportDir 单个案件的报告产出目录:<workspace>/reports/<档案号>
+func reportDir(workspaceRoot, archiveNo string) string {
+	root := reportRoot(workspaceRoot)
+	no := strings.TrimSpace(archiveNo)
+	if root == common.BizBlankString || no == common.BizBlankString {
+		return common.BizBlankString
+	}
+
+	return filepath.Join(root, no)
+}
+
+// generateDocumentNo 生成档案编号,并在 outputRoot 下创建同名目录作为报告产出目录
+// outputRoot 应为 <workspace>/reports(见 reportRoot):报告与原始材料必须同级分开
+func generateDocumentNo(outputRoot string, prefix string) string {
 	datePart := time.Now().Format("20060102") // 日期格式化
 	outputRoot = strings.TrimSpace(outputRoot)
 	prefix = strings.TrimSpace(prefix)
 
-	if outputRoot != "" {
+	if outputRoot != common.BizBlankString {
 		outputRoot = common.ResolveRealPath(outputRoot)
-		if err := os.MkdirAll(outputRoot, 0o755); err != nil {
-			logging.LogWarnF("npa: create report root failed: root=%s error=%s", outputRoot, err.Error())
-			return fmt.Sprintf("%s-%s-%s", prefix, datePart, randomSuffix())
-		}
 	}
 
 	for attempt := 0; attempt < 8; attempt++ {
 		candidate := fmt.Sprintf("%s-%s-%s", prefix, datePart, randomSuffix())
-		if outputRoot == "" {
+		if outputRoot == common.BizBlankString {
 			return candidate
 		}
 
-		// Mkdir(不是 MkdirAll):同名的档案目录已存在时会返回 ErrExist,这里要换一个随机后缀重试
-		if err := os.Mkdir(filepath.Join(outputRoot, candidate), 0o755); err == nil {
-			return candidate
-		} else if !errors.Is(err, fs.ErrExist) {
-			// 目录创建不成功(权限/父目录不可写)时不能无限次重复:回退到纯随机状态
+		if _, err := os.Stat(filepath.Join(outputRoot, candidate)); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			// 路径不可越权(权限/父目录不可读)时无法判断重名:直接返回编号,避免无意义重试
 			return candidate
 		}
+
+		return candidate
 	}
 
 	return fmt.Sprintf("%s-%s-%d", prefix, datePart, time.Now().UnixNano())
 }
 
-func GetNPARoleStringPrompt(role string) string {
+func getNPARoleStringPrompt(role string) string {
 	promptString := "你是公司的个贷不良资产首席分析师。"
 	switch strings.ToLower(role) {
 	case "evaluator":
@@ -65,7 +96,7 @@ func GetNPARoleStringPrompt(role string) string {
 	return promptString
 }
 
-func GetSectionTitle(section string) string {
+func getSectionTitle(section string) string {
 	key := strings.ToLower(strings.TrimSpace(section))
 	if key == "" {
 		return ""
@@ -78,8 +109,8 @@ func GetSectionTitle(section string) string {
 	return strings.TrimSpace(section)
 }
 
-func GetHeadingTitle(section string) string {
-	title := GetSectionTitle(section)
+func getHeadingTitle(section string) string {
+	title := getSectionTitle(section)
 	if title == "" {
 		return ""
 	}
@@ -87,10 +118,10 @@ func GetHeadingTitle(section string) string {
 	return "## " + title
 }
 
-// StripLeadingString 剥掉正文开头属于"本段标题"的 `#`/`##` 行。
+// stripLeadingString 剥掉正文开头属于"本段标题"的 `#`/`##` 行。
 // 只处理开头连续的标题行与空行；遇到第一行业务正文立即停止，
 // `###` 及更深层级（（一）/1. 等正文小节）一律保留
-func StripLeadingString(text, section string, maxStrip int) string {
+func stripLeadingString(text, section string, maxStrip int) string {
 	if strings.TrimSpace(section) == "" || strings.TrimSpace(text) == "" {
 		return text
 	}
@@ -121,12 +152,10 @@ func StripLeadingString(text, section string, maxStrip int) string {
 	return strings.TrimSpace(strings.Join(lines[cut:], "\n"))
 }
 
-// GetSectionOutputBudgetTokens 每个章节的预算输出token,若未配置则 为 0
-func GetSectionOutputBudgetTokens(section string) int {
+// getSectionOutputBudgetTokens 每个章节的预算输出token,若未配置则 为 0
+func getSectionOutputBudgetTokens(section string) int {
 	return sectionOutputTBudgetTokens[strings.ToLower(section)]
 }
-
-// ============================= private constants & types ============================
 
 const documentNoRandLen = 6
 const documentNoAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -423,4 +452,42 @@ func sectionHeadingAliases(section string) []string {
 	}
 
 	return aliases
+}
+
+func materialText(artifact common.Artifact, limit int) string {
+	raw := strings.TrimSpace(artifact.Context)
+	if raw == common.BizBlankString && artifact.AbsolutePath != common.BizBlankString {
+		data, err := os.ReadFile(artifact.AbsolutePath)
+		if err == nil {
+			if strings.EqualFold(filepath.Ext(artifact.AbsolutePath), ".json") {
+				raw = common.FlattenJSONEx(data)
+			} else {
+				raw = string(data)
+			}
+		}
+	}
+
+	if limit <= 0 || limit > defaultSopCheckCorpusCapacity {
+		limit = defaultSopCheckCorpusCapacity
+	}
+
+	if len([]rune(raw)) > limit {
+		raw = common.TruncateRunes(raw, limit, common.TruncatedMarker)
+	}
+
+	return raw
+}
+
+func materialRaw(artifact common.Artifact, limit int) string {
+	raw := strings.TrimSpace(artifact.Context)
+	if artifact.AbsolutePath != common.BizBlankString {
+		if data, err := os.ReadFile(artifact.AbsolutePath); err == nil {
+			raw = string(data)
+		}
+	}
+	if limit > 0 && len([]rune(raw)) > limit {
+		raw = common.TruncateRunes(raw, limit, common.TruncatedMarker)
+	}
+
+	return raw
 }

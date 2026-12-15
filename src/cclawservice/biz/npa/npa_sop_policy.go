@@ -9,8 +9,6 @@ package npa
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"my.favorite/cclawservice/biz/common"
@@ -33,26 +31,26 @@ func (NReportContentPolicy) DigestMaterials(req common.SopDigestRequest) (string
 	return BuildSectionMaterialDigest(req.Section, req.Materials, req.Budget)
 }
 
-func (NReportContentPolicy) SectionTitle(section string) string { return GetSectionTitle(section) }
+func (NReportContentPolicy) SectionTitle(section string) string { return getSectionTitle(section) }
 
-func (NReportContentPolicy) SectionHeading(section string) string { return GetHeadingTitle(section) }
+func (NReportContentPolicy) SectionHeading(section string) string { return getHeadingTitle(section) }
 
 func (NReportContentPolicy) StripLeadingHeading(text, section string, maxStrip int) string {
-	return StripLeadingString(text, section, maxStrip)
+	return stripLeadingString(text, section, maxStrip)
 }
 
 func (NReportContentPolicy) SectionOutputBudgetTokens(section string) int {
-	return GetSectionOutputBudgetTokens(section)
+	return getSectionOutputBudgetTokens(section)
 }
 
-func (NReportContentPolicy) RoleSystemPrompt(role string) string { return GetNPARoleStringPrompt(role) }
+func (NReportContentPolicy) RoleSystemPrompt(role string) string { return getNPARoleStringPrompt(role) }
 
 // TaskInstruction 尽调报告的写作契约(原 runtime/common.BuildLLMTaskRequest 里的硬编码段落)
 func (NReportContentPolicy) TaskInstruction(req common.SopTaskInstructionRequest) string {
 	var sb strings.Builder
 	sb.WriteString("本次任务：")
 	if req.Section != common.BizBlankString {
-		sb.WriteString("撰写报告章节「" + GetSectionTitle(req.Section) + "」")
+		sb.WriteString("撰写报告章节「" + getSectionTitle(req.Section) + "」")
 	} else {
 		sb.WriteString("执行 " + req.Action + " 任务")
 	}
@@ -161,44 +159,4 @@ func (ReportChecker) RunCheck(ctx context.Context, req common.CheckTaskRequest) 
 	}
 
 	return out
-}
-
-// ============================ 材料读取(原 plan_mode 私有函数迁入) ============================
-
-func materialText(artifact common.Artifact, limit int) string {
-	raw := strings.TrimSpace(artifact.Context)
-	if raw == common.BizBlankString && artifact.AbsolutePath != common.BizBlankString {
-		data, err := os.ReadFile(artifact.AbsolutePath)
-		if err == nil {
-			if strings.EqualFold(filepath.Ext(artifact.AbsolutePath), ".json") {
-				raw = common.FlattenJSONEx(data)
-			} else {
-				raw = string(data)
-			}
-		}
-	}
-
-	if limit <= 0 || limit > defaultSopCheckCorpusCapacity {
-		limit = defaultSopCheckCorpusCapacity
-	}
-
-	if len([]rune(raw)) > limit {
-		raw = common.TruncateRunes(raw, limit, common.TruncatedMarker)
-	}
-
-	return raw
-}
-
-func materialRaw(artifact common.Artifact, limit int) string {
-	raw := strings.TrimSpace(artifact.Context)
-	if artifact.AbsolutePath != common.BizBlankString {
-		if data, err := os.ReadFile(artifact.AbsolutePath); err == nil {
-			raw = string(data)
-		}
-	}
-	if limit > 0 && len([]rune(raw)) > limit {
-		raw = common.TruncateRunes(raw, limit, common.TruncatedMarker)
-	}
-
-	return raw
 }

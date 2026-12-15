@@ -7,6 +7,7 @@ import (
 
 // 单字段保留的上限长度:超长字段进registry没有意义,还会撑爆日志
 const (
+	ModuleName     = "NPA" // 模块名称
 	maxFieldLength = 512
 )
 

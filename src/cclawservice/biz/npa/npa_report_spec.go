@@ -6,7 +6,6 @@ package npa
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"my.favorite/cclawservice/biz/common"
@@ -20,27 +19,6 @@ type ReportSpec struct {
 	ReportKind string
 	Today      string
 	OCR        string
-}
-
-// ReportRoot 报告产出的根目录:<workspace>/reports
-func ReportRoot(workspaceRoot string) string {
-	root := strings.TrimSpace(workspaceRoot)
-	if root == common.BizBlankString {
-		return common.BizBlankString
-	}
-
-	return filepath.Join(root, ReportDirName)
-}
-
-// ReportDir 单个案件的报告产出目录:<workspace>/reports/<档案号>
-func ReportDir(workspaceRoot, archiveNo string) string {
-	root := ReportRoot(workspaceRoot)
-	no := strings.TrimSpace(archiveNo)
-	if root == common.BizBlankString || no == common.BizBlankString {
-		return common.BizBlankString
-	}
-
-	return filepath.Join(root, no)
 }
 
 func (r ReportSpec) NormalizePaths(workRoot string) ReportSpec {

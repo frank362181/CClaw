@@ -91,6 +91,7 @@ export const STATUS = {
     PLAN_PREVIEW: 'plan.preview',      // plan_mode_engine.go   计划摘要（人读）
     PLAN_DAG: 'plan.dag',              // plan_mode_engine.go   DAG（JSON 字符串）
     PLAN_TARGETS: 'plan.targets',      // plan_mode_engine.go   执行目标（JSON 字符串）
+    PLAN_RESULT: 'plan.result',        // plan_mode_engine.go   执行结论（JSON 字符串：结论 + 问题清单）
     PLAN_NEGOTIATING: 'plan.negotiating', // plan_mode_engine.go
     PLAN_APPROVAL: 'plan.approval',    // chatting_service.go → OnPlanApproval
     // 单步执行进度：negotiation_event_sink.go → OnTask

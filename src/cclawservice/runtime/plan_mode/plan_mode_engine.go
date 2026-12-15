@@ -173,7 +173,6 @@ func (engine *PlanModeEngine) PreviewPlan(turnID, skillID string, doc hCommon.Sk
 	display = bizCommon.GetPlanDisplayPolicy(display)
 	content = bizCommon.GetContentPolicy(content)
 
-	//projectDir := spec.Fields()["project_dir"]
 	materialRoots := display.MaterialsRoot(spec)
 	scale := cost.ScanMaterialScale(materialRoots)
 

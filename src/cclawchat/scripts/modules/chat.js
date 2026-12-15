@@ -178,7 +178,7 @@ export const ChatPage = {
                 bubble.innerHTML = msg.content.replace(/\n/g, '<br/>');
             } else {
                 // 计划卡片放在最前：先看"要做什么/要多久"，再看思考、工具与正文
-                if (msg.plan && (msg.plan.preview || msg.plan.dag || msg.plan.approval)) {
+                if (msg.plan && (msg.plan.preview || msg.plan.dag || msg.plan.approval || msg.plan.result)) {
                     const card = this._makePlanCard(msg.plan, msg.id);
                     if (card) {
                         bubble.appendChild(card);
@@ -240,6 +240,8 @@ export const ChatPage = {
                 const contentEl = document.createElement('span');
                 contentEl.className = 'stream-content';
                 contentEl.innerHTML = (msg.content || '').replace(/\n/g, '<br/>');
+                // 结构化结论卡片已完整呈现结论与问题清单时，正文槽是同一份摘要，隐藏避免重复
+                if (msg.plan?.result) contentEl.hidden = true;
                 bubble.appendChild(contentEl);
                 if (div.classList.contains('streaming')) {
                     bubble.appendChild(this._makeCursor());
@@ -471,7 +473,7 @@ export const ChatPage = {
         }
 
         const msg = this._findMessageById(msgId);
-        if (!msg?.plan || (!msg.plan.preview && !msg.plan.dag && !msg.plan.approval)) return;
+        if (!msg?.plan || (!msg.plan.preview && !msg.plan.dag && !msg.plan.approval && !msg.plan.result)) return;
 
         // 首次拿到计划即视为"开始执行"，用于卡片右侧的实时计时。
         // 写完时间戳要重新取一次 plan：State 用的是不可变替换，老引用上拿不到 startedAt。
@@ -495,6 +497,9 @@ export const ChatPage = {
 
     /** 计划是否已跑完（用于冻结计时器） */
     _planFinished(plan) {
+        // 已收到执行结论 = 本轮已结束（即使有步骤未派发、进度没跑满）
+        if (plan?.result && typeof plan.result === 'object') return true;
+
         const progress = plan?.progress || {};
         const total = Number(progress.total) || 0;
         return total > 0 && Number(progress.done) >= total;
@@ -928,6 +933,69 @@ export const ChatPage = {
         return `${lowMin}–${highMin} 分钟`;
     },
 
+    /* ========== 执行结论（后端 plan.result 事件） ==========
+       面向业务人员：结论一句话 + 每条问题「标记 / 标题 / 问题描述 / 处理建议」+ 报告文件位置。
+       后端字段见 runtime/plan_mode/sop_result_summary.go 的 PlanResultSummary：
+         { status, headline, reportName, reportPath, issues[{code,severity,mark,title,description,suggestion}], counts }
+       缺字段（老后端）时整块返回空串，UI 退回原正文，不破坏已有行为。 */
+
+    _planIssueSeverityClass(severity) {
+        switch (String(severity || '').toLowerCase()) {
+            case 'error':
+            case 'fail':
+                return 'is-error';
+            case 'info':
+                return 'is-info';
+            default:
+                return 'is-warning';
+        }
+    },
+
+    _renderPlanResult(result) {
+        if (!result || typeof result !== 'object') return '';
+
+        const issues = Array.isArray(result.issues) ? result.issues.filter(item => item && typeof item === 'object') : [];
+        const headline = String(result.headline || '').trim();
+        const reportPath = String(result.reportPath || '').trim();
+        const status = String(result.status || '').toLowerCase();
+        if (!headline && !issues.length && !reportPath) return '';
+
+        const statusClass = ['succeeded', 'degraded', 'failed', 'canceled'].includes(status) ? `is-${status}` : 'is-degraded';
+        const icon = status === 'succeeded' ? '✓'
+            : (status === 'canceled' ? '•' : (status === 'failed' ? '⛔' : '⚠'));
+
+        const issuesHtml = issues.length
+            ? `<ul class="plan-issues">${issues.map((issue, index) => {
+                const sevClass = this._planIssueSeverityClass(issue.severity);
+                const mark = String(issue.mark || '').trim();
+                const title = String(issue.title || '').trim();
+                const desc = String(issue.description || '').trim();
+                const suggestion = String(issue.suggestion || '').trim();
+                return `<li class="plan-issue ${sevClass}">
+                    <div class="plan-issue__head">
+                        ${mark ? `<span class="plan-issue__mark ${sevClass}">${this._escapeHtml(mark)}</span>` : ''}
+                        <span class="plan-issue__title">${this._escapeHtml(title || `问题 ${index + 1}`)}</span>
+                    </div>
+                    ${desc ? `<div class="plan-issue__row"><span class="plan-issue__label">问题描述</span><span class="plan-issue__text">${this._escapeHtml(desc)}</span></div>` : ''}
+                    ${suggestion ? `<div class="plan-issue__row"><span class="plan-issue__label">处理建议</span><span class="plan-issue__text">${this._escapeHtml(suggestion)}</span></div>` : ''}
+                </li>`;
+            }).join('')}</ul>`
+            : '';
+
+        const reportHtml = reportPath
+            ? `<div class="plan-result__report">
+                <span class="plan-result__label">报告文件</span>
+                <span class="plan-result__path" title="${this._escapeHtml(reportPath)}">${this._escapeHtml(reportPath)}</span>
+            </div>`
+            : '';
+
+        return `<div class="plan-result ${statusClass}">
+            ${headline ? `<div class="plan-result__head"><span class="plan-result__icon">${icon}</span><span class="plan-result__headline">${this._escapeHtml(headline)}</span></div>` : ''}
+            ${issuesHtml}
+            ${reportHtml}
+        </div>`;
+    },
+
     _makePlanCard(plan, msgId) {
         const dag = plan.dag && typeof plan.dag === 'object' ? plan.dag : null;
         const view = this._planViewOf(msgId);
@@ -960,6 +1028,9 @@ export const ChatPage = {
             else if (view === 'table') bodyHtml = this._renderPlanTable(tasks, plan);
             else bodyHtml = this._renderPlanList(tasks, plan);
         }
+
+        // 执行结论（后端 plan.result）：面向业务人员的"结论 + 问题清单（标记/描述/建议）+ 报告文件"
+        const resultHtml = this._renderPlanResult(plan.result);
 
         // 审批条：只在"待决策"时出现；已决策/已关闭不再复活（decided 由状态记录）
         const approval = plan.approval && typeof plan.approval === 'object' ? plan.approval : null;
@@ -1001,6 +1072,7 @@ export const ChatPage = {
                 <span class="plan-card__current-text">${progress.current ? `当前：${this._escapeHtml(progress.current)}${progress.currentNote ? `<span class="plan-card__current-note">${this._escapeHtml(progress.currentNote)}</span>` : ''}` : ''}</span>
                 ${elapsedHtml}
             </div>` : ''}
+            ${resultHtml}
             ${warnings.length ? `<ul class="plan-card__warnings">${warnings.map(w => `<li>⚠ ${this._escapeHtml(String(w))}</li>`).join('')}</ul>` : ''}
             ${this._renderPlanTargets(dag)}
             ${tasks.length ? `<div class="plan-card__toolbar">
@@ -1130,6 +1202,17 @@ export const ChatPage = {
             return;
         }
 
+        if (code === STATUS.PLAN_RESULT) {
+            let parsed = null;
+            try { parsed = JSON.parse(text); } catch (_) { /* 非 JSON 时忽略：正文仍会照常展示 */ }
+            if (parsed && typeof parsed === 'object') {
+                State.updateMessagePlan(this._currentConvIdOf(msgId), msgId, { result: parsed });
+                this.renderPlanCard(msgId);
+                this._syncPlanResultVisibility(msgId);
+            }
+            return;
+        }
+
         // 单步进度：done/degraded 的文案形如 "<步骤名> 完成 (3 / 12)"，据此维护进度与当前步骤。
         // degraded 也是终态，必须推进进度，否则进度条会永远停在进行中的那一步
         if (code === STATUS.PLAN_TASK_DONE || code === STATUS.PLAN_TASK_DEGRADED
@@ -1241,6 +1324,17 @@ export const ChatPage = {
         this.renderPlanCard(msgId);
     },
 
+    /**
+     * 结构化结论卡片已完整呈现结论/问题/报告文件时，隐藏正文槽里的同一份纯文本摘要。
+     * 后端没下发 plan.result（老版本/解析失败）时保持正文可见，不做任何隐藏。
+     */
+    _syncPlanResultVisibility(msgId) {
+        const msgEl = this.els.messageList?.querySelector(`.message[data-msg-id="${msgId}"]`);
+        const contentEl = msgEl?.querySelector('.stream-content');
+        if (!contentEl) return;
+        contentEl.hidden = Boolean(this._findMessageById(msgId)?.plan?.result);
+    },
+
     /** 反查消息所属会话（计划数据按 convId+msgId 定位） */
     _currentConvIdOf(msgId) {
         for (const conv of State.conversations) {
@@ -1261,6 +1355,8 @@ export const ChatPage = {
         if (!contentEl) return;
 
         contentEl.innerHTML = this._escapeHtml(content).replace(/\n/g, '<br/>');
+        // 若已收到结构化结论卡片，正文摘要与卡片重复：保持隐藏
+        this._syncPlanResultVisibility(msgId);
         // 正文已接管展示：状态槽让位，避免"思考中…"与正文并存造成信息冲突
         this._clearStreamStatus(bubble);
 

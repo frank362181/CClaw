@@ -51,6 +51,9 @@ type INegotiationSpec interface {
 	// EnsureID 补齐由系统生成的业务字段
 	EnsureID(spec ISpec, persisted map[string]string) ISpec
 
+	// PrepareOutput 用户确认执行后才调用用于创建产出物目录
+	PrepareOutput(spec ISpec) error
+
 	// ReadPaths 返回该spec 工具将要读取的路径
 	ReadPaths(spec ISpec) []string
 }

@@ -3576,6 +3576,151 @@ body {
     overflow-wrap: anywhere;
 }
 
+/* ---------- 执行结论（后端 plan.result） ----------
+   面向业务人员：一句结论 + 问题清单（标记 / 问题标题 / 问题描述 / 处理建议）+ 报告文件位置。
+   颜色语义与步骤状态灯一致：成功=蓝、需处理=黄、失败=红、已取消=灰。 */
+.plan-result {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--color-border);
+    border-left: 3px solid var(--color-primary);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-white);
+    line-height: 1.6;
+}
+
+.plan-result.is-degraded,
+.plan-result.is-warning { border-left-color: #F2C200; }
+.plan-result.is-failed,
+.plan-result.is-error { border-left-color: #C0392B; }
+.plan-result.is-canceled { border-left-color: #B9BEC7; }
+
+.plan-result__head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.plan-result__icon {
+    flex: 0 0 auto;
+    line-height: 1;
+}
+
+.plan-result.is-succeeded .plan-result__icon { color: #2F6FEB; }
+.plan-result.is-degraded .plan-result__icon,
+.plan-result.is-warning .plan-result__icon { color: #B26A00; }
+.plan-result.is-failed .plan-result__icon,
+.plan-result.is-error .plan-result__icon { color: #C0392B; }
+.plan-result.is-canceled .plan-result__icon { color: var(--color-text-muted); }
+
+.plan-result__headline {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.plan-issues {
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.plan-issue {
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-page);
+    border-left: 2px solid #F2C200;
+}
+
+.plan-issue.is-error { border-left-color: #C0392B; }
+.plan-issue.is-warning { border-left-color: #F2C200; }
+.plan-issue.is-info { border-left-color: #4A6CF7; }
+
+.plan-issue__head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.plan-issue__mark {
+    flex: 0 0 auto;
+    padding: 0 6px;
+    border-radius: var(--radius-full);
+    font-size: 10px;
+    line-height: 16px;
+    white-space: nowrap;
+    color: #7A5A00;
+    background: rgba(242, 194, 0, 0.18);
+}
+
+.plan-issue__mark.is-error {
+    color: #8E2A20;
+    background: rgba(192, 57, 43, 0.14);
+}
+
+.plan-issue__mark.is-info {
+    color: #2F4FBF;
+    background: rgba(74, 108, 247, 0.14);
+}
+
+.plan-issue__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-weight: 600;
+    color: var(--color-text-primary);
+    overflow-wrap: anywhere;
+}
+
+.plan-issue__row {
+    display: flex;
+    gap: 6px;
+    margin-top: 2px;
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
+}
+
+.plan-issue__label {
+    flex: 0 0 auto;
+    color: var(--color-text-muted);
+    white-space: nowrap;
+}
+
+.plan-issue__text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.plan-result__report {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--color-border);
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
+}
+
+.plan-result__label {
+    flex: 0 0 auto;
+    color: var(--color-text-muted);
+    white-space: nowrap;
+}
+
+.plan-result__path {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--color-text-primary);
+    font-family: Consolas, Monaco, monospace;
+    font-size: 11px;
+    word-break: break-all;
+}
+
 .plan-card__body {
     margin-top: 10px;
     padding-top: 8px;

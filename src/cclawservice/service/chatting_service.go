@@ -51,7 +51,8 @@ type planModeResult struct {
 	NegID    string // 协商的唯一标识
 	Decision planModeDecision
 	Plan     chatCommon.Plan               // planModeRun时有效
-	Spec     bizCommon.ISpec               //npa.ReportSpec // planModeRun时有效
+	Spec     bizCommon.ISpec               // npa.ReportSpec // planModeRun时有效
+	NegSpec  bizCommon.INegotiationSpec    // planMode时有效
 	Answer   string                        // planModeHandled 时作为本轮文本
 	Targets  []plan_mode.NegotiationTarget // 多目标,供展示/审计
 }
@@ -334,7 +335,7 @@ func (s *ChattingService) chat(ctx context.Context, cmd chatCommon.Command, sink
 	switch result.Decision {
 	case planModeDecisionRun:
 		// 执行plan mode模式
-		return s.runPlanMode(tmpCtx, turn, result.Plan, result.Spec, sink, start, &firstVisibleMs)
+		return s.runPlanMode(tmpCtx, turn, result.Plan, result.Spec, result.NegSpec, sink, start, &firstVisibleMs)
 	case planModeDecisionHandled:
 		// 协商已经给出结论(追问 / 参数不可用):直接作为本轮答复,不再多跑一轮 LLM
 		return s.finishNegotiation(tmpCtx, turn, sink, result.Answer, start, &firstVisibleMs)
@@ -390,7 +391,9 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 			turn.Timing.NegotiationMs = pCommon.MilliDiff(negotiateStart)
 		}
 	}()
+
 	// 闸门 3:协商 + spec校验(force 分支、重试、回灌机制在 plan_mode内)
+	negSpec := biz.GetNegotiationSpec(activeSkillId, activeSkillDoc.FrontMatter, s.chattingConfig, turn.WorkRoot, materialsPath)
 	outcome := s.planModeEngine.NegotiateArgument(ctx, plan_mode.NegotiationInput{
 		SessionID: turn.Cmd.SessionId,
 		TurnID:    turn.Cmd.TurnID,
@@ -400,7 +403,7 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 		WorkRoot:  turn.WorkRoot,
 		SkillID:   activeSkillId,
 		SkillDoc:  activeSkillDoc,
-		NegSpec:   biz.GetNegotiationSpec(activeSkillId, activeSkillDoc.FrontMatter, s.chattingConfig, turn.WorkRoot, materialsPath),
+		NegSpec:   negSpec,
 		Sink:      sink,
 		Rules:     s.toolConfiguredRules,
 
@@ -432,7 +435,7 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 		return planModeResult{Decision: planModeDecisionSkip}
 	}
 
-	return planModeResult{NegID: outcome.NegID, Decision: planModeDecisionRun, Plan: plan, Spec: outcome.Spec, Targets: outcome.Targets}
+	return planModeResult{NegID: outcome.NegID, Decision: planModeDecisionRun, Plan: plan, Spec: outcome.Spec, NegSpec: negSpec, Targets: outcome.Targets}
 }
 
 func (s *ChattingService) finishNegotiation(ctx context.Context, turn *chatCommon.TurnState, sink common.ISink,
@@ -489,7 +492,7 @@ func (s *ChattingService) runSimpleMode(ctx context.Context, turn *chatCommon.Tu
 
 // 执行计划
 func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.TurnState, plan chatCommon.Plan, arg bizCommon.ISpec,
-	sink common.ISink, start time.Time, firstVisibleMs *int64) (chatCommon.Reply, error) {
+	negSpec bizCommon.INegotiationSpec, sink common.ISink, start time.Time, firstVisibleMs *int64) (chatCommon.Reply, error) {
 	if sink == nil {
 		sink = common.NopSink{}
 	}
@@ -529,6 +532,14 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 				FinishReason: "stop",
 				At:           pCommon.GetDatetimeUtilityInstance().GetCurrentDatetime().Timestamp,
 			}, nil
+		}
+	}
+
+	if negSpec != nil {
+		// 走到这里,说明用户已经确认执行,此时必须创建对应的目录
+		if err := negSpec.PrepareOutput(arg); err != nil {
+			_ = s.planModeEngine.MarkPlanStatus(ctx, plan.NegID, chatCommon.StatusFailed)
+			return chatCommon.Reply{}, myException.RuntimeKind.Newf("plan mode: prepare output failed,turn=%s,error=%s", turn.Cmd.TurnID, err.Error())
 		}
 	}
 

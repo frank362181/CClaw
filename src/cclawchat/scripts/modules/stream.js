@@ -1,11 +1,14 @@
 import { API } from './api.js';
 import { State } from './state.js';
-import { ChatPage } from './chat.js?v=20261214d';
+import { ChatPage } from './chat.js?v=20261215a';
 import { genId } from '../utils/helper.js';
 import { STATUS } from './codes.js';
 
 // 中断兜底超时：通知后端中断后，若后端未及时关闭流，超时后本地中止以保证“立即停止”。
 const INTERRUPT_FALLBACK_MS = 3000;
+
+// 以 JSON 字符串作为 text 下发的计划类状态：只驱动计划卡片，不写入状态槽
+const STRUCTURED_STATUS = new Set([STATUS.PLAN_DAG, STATUS.PLAN_TARGETS, STATUS.PLAN_RESULT]);
 
 export const StreamEngine = {
     _activeRequest: null,
@@ -89,11 +92,16 @@ export const StreamEngine = {
             status => {
                 // 内容开始前,展示 Agent 当前阶段(拆解任务/思考/推理等)
                 if (!isCurrent()) return;
-                request.statusText = status?.text || '';
-                State.updateMessageStatus(convId, msgId, request.statusText);
-                ChatPage.updateStreamingStatus(msgId, status?.text);
+                // 结构化 JSON 负载(plan.dag/plan.targets/plan.result)只进计划卡片，
+                // 不能写进状态槽——否则会短暂把一大段 JSON 显示成"当前进度"
+                const structured = STRUCTURED_STATUS.has(status?.status);
+                request.statusText = structured ? request.statusText : (status?.text || '');
+                if (!structured) {
+                    State.updateMessageStatus(convId, msgId, request.statusText);
+                    ChatPage.updateStreamingStatus(msgId, status?.text);
+                }
 
-                // 计划类事件另外沉淀成「计划卡片」（preview/DAG/单步进度），
+                // 计划类事件另外沉淀成「计划卡片」（preview/DAG/单步进度/结论），
                 // 状态槽只负责瞬时文案，卡片负责"干什么、要多久"的常驻视图。
                 ChatPage.applyPlanStatus(msgId, status);
 

@@ -189,14 +189,29 @@ func (sn *DdNegotiationSpec) EnsureID(spec common.ISpec, persisted map[string]st
 		archiveNo = strings.TrimSpace(persisted[SpecFieldArchiveNo])
 	}
 	if archiveNo == common.BizBlankString {
-		// 生成档案号的同时在 <workspace>/reports 下建好同名产出目录
-		archiveNo = GenerateDocumentNo(ReportRoot(sn.materialsRoot), "NPA")
+		// 只分配档案号,不创建目录,目录名等确定审批通过后才会创建
+		archiveNo = generateDocumentNo(reportRoot(sn.materialsRoot), ModuleName)
 	}
 
 	// report_dir 永远由 workspace 根 + 档案号推导:不进材料目录,续跑时也能算出同一个目录
 	return reportSpec.
 		WithField(SpecFieldArchiveNo, archiveNo).
-		WithField(SpecFieldReportDir, ReportDir(sn.materialsRoot, archiveNo))
+		WithField(SpecFieldReportDir, reportDir(sn.materialsRoot, archiveNo))
+}
+
+func (sn *DdNegotiationSpec) PrepareOutput(spec common.ISpec) error {
+	reportSpec, ok := spec.(ReportSpec)
+	if !ok {
+		return nil
+	}
+
+	// 产出的是报告目录(<workspace>/reports/<档案号>),不是材料目录(ProjectDir 是只读输入)
+	dir := strings.TrimSpace(reportSpec.ReportDir)
+	if dir == common.BizBlankString {
+		dir = reportDir(sn.materialsRoot, reportSpec.ArchiveNo)
+	}
+
+	return ensureReportDir(dir)
 }
 
 func (sn *DdNegotiationSpec) ReadPaths(spec common.ISpec) []string {
