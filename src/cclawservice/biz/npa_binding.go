@@ -13,7 +13,7 @@ package biz
 import (
 	"strings"
 
-	myCommon "my.favorite/cclawservice/biz/common"
+	"my.favorite/cclawservice/biz/common"
 	"my.favorite/cclawservice/biz/npa"
 	"my.favorite/cclawservice/config"
 	hCommon "my.favorite/cclawservice/harness/common"
@@ -50,9 +50,9 @@ const (
 // GetNegotiationSpec 返回协商的检查接口实现类
 //   - workRoot:agent 启动目录(解析相对 project_dir 用)
 //   - materialsRoot:服务级工作区根(<exeDir>/workspace),报告产出固定落在 <materialsRoot>/reports 下
-func GetNegotiationSpec(skillId string, fm hCommon.SkillFrontMatter, chattingConfig config.ChatConfig, workRoot, materialsRoot string) myCommon.INegotiationSpec {
+func GetNegotiationSpec(skillId string, fm hCommon.SkillFrontMatter, chattingConfig config.ChatConfig, workRoot, materialsRoot string) common.INegotiationSpec {
 	switch strings.ToLower(strings.TrimSpace(skillId)) {
-	case string(TypeNameNPA):
+	case TypeNameNPA:
 		return npa.NewNPANegotiationSpec(fm, chattingConfig.Negotiation.ProjectDir, workRoot, materialsRoot)
 	default:
 		return nil
@@ -60,28 +60,30 @@ func GetNegotiationSpec(skillId string, fm hCommon.SkillFrontMatter, chattingCon
 }
 
 // GetSopPolicy 根据SKILL的名称返回业务扩展点的bundle
-func GetSopPolicy(skillID string) myCommon.SopPolicyBundle {
+func GetSopPolicy(skillID string) common.SopPolicyBundle {
 	switch strings.ToLower(strings.TrimSpace(skillID)) {
-	case string(TypeNameNPA):
-		return myCommon.SopPolicyBundle{
+	case TypeNameNPA:
+		return common.SopPolicyBundle{
 			Content:     npa.NewReportContentPolicy(),
 			PlanDisplay: npa.NewReportDisplayPolicy(),
 			Checker:     npa.NewReportChecker(),
+			Result:      npa.NewReportResultPolicy(),
 		}
 	default:
-		return myCommon.SopPolicyBundle{
-			Content:     myCommon.NopSopContentPolicy{},
-			PlanDisplay: myCommon.NopPlanDisplayPolicy{},
-			Checker:     myCommon.NopChecker{},
+		return common.SopPolicyBundle{
+			Content:     common.NopSopContentPolicy{},
+			PlanDisplay: common.NopPlanDisplayPolicy{},
+			Checker:     common.NopChecker{},
+			Result:      common.NopResultPolicy{},
 		}
 	}
 }
 
 // 工具输出 -> Artifact
-func getExtractSchema(planTask chatCommon.PlanTask, raw string) (myCommon.Artifact, error) {
+func getExtractSchema(planTask chatCommon.PlanTask, raw string) (common.Artifact, error) {
 	extracted, err := npa.ExtractToolArtifact(planTask.Action, raw)
 	if err != nil {
-		return myCommon.Artifact{}, err
+		return common.Artifact{}, err
 	}
 
 	name := planTask.Produces
@@ -89,7 +91,7 @@ func getExtractSchema(planTask chatCommon.PlanTask, raw string) (myCommon.Artifa
 		name = extracted.Name
 	}
 
-	return myCommon.Artifact{
+	return common.Artifact{
 		Name:         name,
 		ArtifactKind: extracted.TAKind,
 		AbsolutePath: extracted.Ref,

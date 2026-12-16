@@ -11,8 +11,8 @@ import (
 	"my.favorite/cclawservice/biz/common"
 )
 
-// ReportSpec 需求规约
-type ReportSpec struct {
+// NReportSpec 需求规约
+type NReportSpec struct {
 	ProjectDir string // 材料目录(原始材料,只读输入)
 	ReportDir  string // 报告产出目录(系统生成:<workspace>/reports/<档案号>),与材料目录分开
 	ArchiveNo  string // 需求档案号
@@ -21,7 +21,7 @@ type ReportSpec struct {
 	OCR        string
 }
 
-func (r ReportSpec) NormalizePaths(workRoot string) ReportSpec {
+func (r NReportSpec) NormalizePaths(workRoot string) NReportSpec {
 	raw := strings.TrimSpace(r.ProjectDir)
 	if raw == "" {
 		return r
@@ -37,7 +37,7 @@ func (r ReportSpec) NormalizePaths(workRoot string) ReportSpec {
 }
 
 // Fields 供模版渲染使用(键名即 ${spec.<key>}
-func (r ReportSpec) Fields() map[string]string {
+func (r NReportSpec) Fields() map[string]string {
 	return map[string]string{
 		"project_dir": r.ProjectDir,
 		"report_dir":  r.ReportDir,
@@ -48,7 +48,7 @@ func (r ReportSpec) Fields() map[string]string {
 	}
 }
 
-func (r ReportSpec) WithField(key, value string) common.ISpec {
+func (r NReportSpec) WithField(key, value string) common.ISpec {
 	fields := r.Fields()
 	if key == "" {
 		return r
@@ -72,7 +72,7 @@ func (r ReportSpec) WithField(key, value string) common.ISpec {
 	return r
 }
 
-func (r ReportSpec) Brief() string {
+func (r NReportSpec) Brief() string {
 	archiveNo := strings.TrimSpace(r.ArchiveNo)
 	if archiveNo == "" {
 		archiveNo = "(空)"
@@ -82,4 +82,4 @@ func (r ReportSpec) Brief() string {
 		r.ProjectDir, r.ReportDir, archiveNo, r.ReportKind, r.OCR)
 }
 
-var _ common.ISpec = ReportSpec{}
+var _ common.ISpec = NReportSpec{}

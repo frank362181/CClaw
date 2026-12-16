@@ -40,3 +40,21 @@ type ChatApprovalRequest struct {
 	TurnId   string `json:"turnId"`
 	Approved bool   `json:"approved"`
 }
+
+// ChatViewFileRequest 分片读取报告文件内容(供 UI 查看报告)
+type ChatViewFileRequest struct {
+	Path   string `json:"path"`   // 报告的文件路径(绝对路径, 来自 plan.result.reportPath)
+	Offset int64  `json:"offset"` // 起始字节偏移, 默认 0
+	Limit  int    `json:"limit"`  // 期望分片字节数, <=0 用服务端默认(64KB), 超过上限按上限
+}
+
+// ReportFileChunkView 文件的一个分片(供 UI 查看报告)
+type ReportFileChunkView struct {
+	Name    string `json:"name"`             // 文件名
+	Path    string `json:"path"`             // 绝对路径
+	Offset  int64  `json:"offset"`           // 本分片起始字节偏移
+	Next    int64  `json:"next"`             // 下一分片起始字节偏移(>= Size 表示已到文件尾)
+	Size    int64  `json:"size"`             // 文件总字节数
+	Content string `json:"content"`          // 本分片正文(尾部对齐到 UTF-8 字符边界)
+	Cached  bool   `json:"cached,omitempty"` // 是否命中分片缓存
+}

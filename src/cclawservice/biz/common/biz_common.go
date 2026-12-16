@@ -60,6 +60,7 @@ type SopPolicyBundle struct {
 	Content     ISopContentPolicy
 	PlanDisplay IPlanDisplayPolicy
 	Checker     ISOPChecker
+	Result      ISopResultPolicy // 结果摘要的业务表述(Optional)
 }
 
 type NopChecker struct{}

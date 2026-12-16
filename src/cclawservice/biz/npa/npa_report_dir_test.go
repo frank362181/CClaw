@@ -50,7 +50,7 @@ func TestEnsureIDDoesNotCreateReportDir(t *testing.T) {
 	}
 
 	spec := NewNPANegotiationSpec(hCommon.SkillFrontMatter{}, caseDir, workspace, workspace)
-	got, ok := spec.EnsureID(ReportSpec{ProjectDir: caseDir}, nil).(ReportSpec)
+	got, ok := spec.EnsureID(NReportSpec{ProjectDir: caseDir}, nil).(NReportSpec)
 	if !ok {
 		t.Fatal("EnsureID 应返回 ReportSpec")
 	}
@@ -100,7 +100,7 @@ func TestEnsureIDKeepsReportDirOnResume(t *testing.T) {
 
 	const archiveNo = "NPA-20261214-AB12CD"
 	spec := NewNPANegotiationSpec(hCommon.SkillFrontMatter{}, caseDir, workspace, workspace)
-	got, ok := spec.EnsureID(ReportSpec{ProjectDir: caseDir}, map[string]string{SpecFieldArchiveNo: archiveNo}).(ReportSpec)
+	got, ok := spec.EnsureID(NReportSpec{ProjectDir: caseDir}, map[string]string{SpecFieldArchiveNo: archiveNo}).(NReportSpec)
 	if !ok {
 		t.Fatal("EnsureID 应返回 ReportSpec")
 	}

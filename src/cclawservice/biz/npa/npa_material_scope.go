@@ -49,6 +49,11 @@ var sectionMaterialKeywords = map[string][]string{
 	"conclusion": {"判决", "执行", "欠息", "评估", "询价", "拍卖"},
 }
 
+// 公共结构化产物白名单:所有章节都会依赖,且内容完全一致的产物
+var sectionCommonArtifact = map[string]bool{
+	"extracted_metrics": true,
+}
+
 var sectionAnchorPatterns = []string{
 	"判决", "终本裁定", "询价", "执行情况告知",
 }
@@ -72,7 +77,8 @@ type parsedContextPayload struct {
 	} `json:"documents"`
 }
 
-func BuildSectionMaterialDigest(section string, materials map[string]common.Artifact, budget int) (string, int) {
+// BuildSectionMaterialDigest 按章节裁剪材料,拼接成公共段 + 章节专属段
+func BuildSectionMaterialDigest(section string, materials map[string]common.Artifact, budget int) common.SopMaterialDigest {
 	if budget <= 0 || budget > sectionMaterialBudget {
 		budget = sectionMaterialBudget
 	}
@@ -84,69 +90,147 @@ func BuildSectionMaterialDigest(section string, materials map[string]common.Arti
 	}
 	sort.Strings(names)
 
-	var sb strings.Builder
-	structuredUsed, totalUsed := 0, 0
+	var (
+		commonSB    strings.Builder
+		sectionSB   strings.Builder
+		commonUsed  int
+		sectionUsed int
+	)
 
-	// 1. 结构化产物：**独立小预算**，用完即止，但绝不吃掉语料预算
+	// ---- 1. 公共段：公共结构化产物（所有章节内容一致）----
+	commonStructuredUsed := 0
 	for _, name := range names {
-		if strings.EqualFold(strings.TrimSpace(name), sectionMaterialCorpus) {
+		if !isCommonStructuredArtifact(name) {
 			continue
 		}
-		if structuredUsed >= sectionStructuredBudget || totalUsed >= budget {
+		if commonStructuredUsed >= sectionStructuredBudget || commonUsed >= budget {
 			break
 		}
-
-		limit := sectionStructuredBudget - structuredUsed
-		if rest := budget - totalUsed; rest < limit {
+		limit := sectionStructuredBudget - commonStructuredUsed
+		if rest := budget - commonUsed; rest < limit {
 			limit = rest
 		}
+		body := stableCommonMaterialText(materials[name], limit)
+		if strings.TrimSpace(body) == "" {
+			continue
+		}
+		header := "\n## [" + name + "]\n"
+		commonSB.WriteString(header)
+		commonSB.WriteString(body)
+		commonSB.WriteString("\n")
+		n := len([]rune(header)) + len([]rune(body))
+		commonStructuredUsed += n
+		commonUsed += n
+	}
 
+	// ---- 2. 公共段：锚点材料（只看文件名、保持原始顺序，与章节关键词无关）----
+	docs := loadMaterialDocs(materials[sectionMaterialCorpus])
+	taken := make(map[string]bool, len(docs))
+
+	corpusBudget := budget - commonUsed // 只用公共段已用量算，保证各章节锚点选择一致
+	if corpusBudget < 0 {
+		corpusBudget = 0
+	}
+	anchorBudget := int(float64(corpusBudget) * sectionAnchorBudgetRatio)
+	if anchorBudget < sectionPerDocCapacity {
+		anchorBudget = sectionPerDocCapacity
+	}
+	if anchorBudget > corpusBudget {
+		anchorBudget = corpusBudget
+	}
+
+	anchorCount, anchorTextUsed := 0, 0
+	for _, doc := range docs {
+		if anchorCount >= sectionMaterialMaxFiles || anchorTextUsed >= anchorBudget {
+			break
+		}
+		if !matchAnyPattern(doc.File, sectionAnchorPatterns) {
+			continue
+		}
+		limit := anchorBudget - anchorTextUsed
+		if limit > sectionPerDocCapacity {
+			limit = sectionPerDocCapacity
+		}
+		if rest := budget - commonUsed; rest < limit {
+			limit = rest
+		}
+		if limit <= 0 {
+			break
+		}
+		text := common.TruncateRunes(doc.Text, limit, "")
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		header := "\n## [" + sectionMaterialCorpus + ":" + doc.File + "]\n"
+		commonSB.WriteString(header)
+		commonSB.WriteString(text)
+		commonSB.WriteString("\n")
+		commonUsed += len([]rune(header)) + len([]rune(text))
+		anchorTextUsed += len([]rune(text))
+		anchorCount++
+		taken[doc.File] = true
+	}
+
+	// ---- 3. 专属段：章节专属结构化产物（如 conclusion 依赖的前序 draft）----
+	// 结构化预算独立于公共段：专属段不能反过来挤占公共段，否则各章节公共前缀会不一致
+	sectionStructuredUsed := 0
+	for _, name := range names {
+		if isCorpusArtifact(name) || isCommonStructuredArtifact(name) {
+			continue
+		}
+		if sectionStructuredUsed >= sectionStructuredBudget || commonUsed+sectionStructuredUsed >= budget {
+			break
+		}
+		limit := sectionStructuredBudget - sectionStructuredUsed
+		if rest := budget - commonUsed - sectionStructuredUsed; rest < limit {
+			limit = rest
+		}
 		body := materialText(materials[name], limit)
 		if strings.TrimSpace(body) == "" {
 			continue
 		}
-
 		header := "\n## [" + name + "]\n"
-		sb.WriteString(header)
-		sb.WriteString(body)
-		sb.WriteString("\n")
-
+		sectionSB.WriteString(header)
+		sectionSB.WriteString(body)
+		sectionSB.WriteString("\n")
 		n := len([]rune(header)) + len([]rune(body))
-		structuredUsed += n
-		totalUsed += n
+		sectionStructuredUsed += n
+		sectionUsed += n
 	}
 
-	// 2. 语料：剩余预算全部给原始材料，按章节关键词排序 + 单份上限
-	for _, name := range names {
-		if !strings.EqualFold(strings.TrimSpace(name), sectionMaterialCorpus) {
-			continue
-		}
-		if totalUsed >= budget {
+	// ---- 4. 专属段：按章节关键词补选语料 ----
+	remainingBudget := budget - commonUsed - sectionUsed
+	remainingFiles := sectionMaterialMaxFiles - anchorCount
+	for _, doc := range selectKeywordDocs(docs, keywords, remainingBudget, sectionPerDocCapacity, remainingFiles, taken) {
+		header := "\n## [" + sectionMaterialCorpus + ":" + doc.File + "]\n"
+		need := len([]rune(header)) + len([]rune(doc.Text))
+		if commonUsed+sectionUsed+need > budget {
 			break
 		}
-
-		docs := loadMaterialDocs(materials[name])
-		selected := selectSectionDocs(docs, keywords, budget-totalUsed, sectionPerDocCapacity)
-		for _, doc := range selected {
-			if totalUsed >= budget {
-				break
-			}
-
-			limit := budget - totalUsed
-			if limit > sectionPerDocCapacity {
-				limit = sectionPerDocCapacity
-			}
-
-			text := common.TruncateRunes(doc.Text, limit, "")
-			header := "\n## [" + name + ":" + doc.File + "]\n"
-			sb.WriteString(header)
-			sb.WriteString(text)
-			sb.WriteString("\n")
-			totalUsed += len([]rune(header)) + len([]rune(text))
-		}
+		sectionSB.WriteString(header)
+		sectionSB.WriteString(doc.Text)
+		sectionSB.WriteString("\n")
+		sectionUsed += need
 	}
 
-	return sb.String(), totalUsed
+	return common.SopMaterialDigest{
+		Common:      commonSB.String(),
+		CommonUsed:  commonUsed,
+		Section:     sectionSB.String(),
+		SectionUsed: sectionUsed,
+	}
+}
+
+func isCorpusArtifact(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), sectionMaterialCorpus)
+}
+
+func isCommonStructuredArtifact(name string) bool {
+	if isCorpusArtifact(name) {
+		return false
+	}
+
+	return sectionCommonArtifact[strings.ToLower(strings.TrimSpace(name))]
 }
 
 // loadMaterialDocs 把 parsed_context 产物拆成"一份文件一段正文"
@@ -198,74 +282,10 @@ func loadMaterialDocs(artifact common.Artifact) []materialDoc {
 	return docs
 }
 
-// selectSectionDocs 先取"锚点材料"，再按章节关键词补齐
-func selectSectionDocs(docs []materialDoc, keywords []string, budget, perDocCap int) []materialDoc {
-	if len(docs) == 0 || budget <= 0 {
-		return nil
-	}
-	if perDocCap <= 0 {
-		perDocCap = budget
-	}
-
-	anchorBudget := int(float64(budget) * sectionAnchorBudgetRatio)
-	if anchorBudget < perDocCap {
-		anchorBudget = perDocCap
-	}
-
-	selected := make([]materialDoc, 0, sectionMaterialMaxFiles)
-	taken := make(map[string]bool, len(docs))
-	used := 0
-
-	// 1. 锚点材料：保持原始顺序，各自受单份上限约束
-	for _, doc := range docs {
-		if len(selected) >= sectionMaterialMaxFiles || used >= anchorBudget {
-			break
-		}
-		if !matchAnyPattern(doc.File, sectionAnchorPatterns) {
-			continue
-		}
-
-		limited := doc
-		limited.Text = common.TruncateRunes(doc.Text, perDocCap, "")
-		if strings.TrimSpace(limited.Text) == "" {
-			continue
-		}
-
-		selected = append(selected, limited)
-		taken[doc.File] = true
-		used += len([]rune(limited.Text))
-	}
-
-	// 2. 其余按章节关键词排序补齐
-	for _, doc := range selectMaterialDocs(docs, keywords, budget-used, perDocCap) {
-		if len(selected) >= sectionMaterialMaxFiles || used >= budget {
-			break
-		}
-		if taken[doc.File] {
-			continue
-		}
-
-		selected = append(selected, doc)
-		taken[doc.File] = true
-		used += len([]rune(doc.Text))
-	}
-
-	return selected
-}
-
-func matchAnyPattern(text string, patterns []string) bool {
-	for _, pattern := range patterns {
-		if pattern != "" && strings.Contains(text, pattern) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// selectMaterialDocs 关键词打分 + 排序 + 截断到预算
-func selectMaterialDocs(docs []materialDoc, keywords []string, budget, perDocCap int) []materialDoc {
-	if len(docs) == 0 || budget <= 0 {
+// selectKeywordDocs 按章节关键词打分补选语料
+// taken 中的文件不重复选；返回的文档已按预算截断
+func selectKeywordDocs(docs []materialDoc, keywords []string, budget, perDocCap, maxFiles int, taken map[string]bool) []materialDoc {
+	if len(docs) == 0 || budget <= 0 || maxFiles <= 0 {
 		return nil
 	}
 	if perDocCap <= 0 {
@@ -274,7 +294,6 @@ func selectMaterialDocs(docs []materialDoc, keywords []string, budget, perDocCap
 
 	scored := make([]materialDoc, len(docs))
 	copy(scored, docs)
-
 	for idx := range scored {
 		scored[idx].Score = scoreMaterialDoc(scored[idx], keywords)
 	}
@@ -297,11 +316,14 @@ func selectMaterialDocs(docs []materialDoc, keywords []string, budget, perDocCap
 		sort.SliceStable(scored, func(i, j int) bool { return scored[i].Order < scored[j].Order })
 	}
 
-	selected := make([]materialDoc, 0, sectionMaterialMaxFiles)
+	selected := make([]materialDoc, 0, maxFiles)
 	used := 0
 	for _, doc := range scored {
-		if len(selected) >= sectionMaterialMaxFiles || used >= budget {
+		if len(selected) >= maxFiles || used >= budget {
 			break
+		}
+		if taken[doc.File] {
+			continue
 		}
 
 		limit := budget - used
@@ -316,10 +338,21 @@ func selectMaterialDocs(docs []materialDoc, keywords []string, budget, perDocCap
 
 		doc.Text = body
 		selected = append(selected, doc)
+		taken[doc.File] = true
 		used += len([]rune(body))
 	}
 
 	return selected
+}
+
+func matchAnyPattern(text string, patterns []string) bool {
+	for _, pattern := range patterns {
+		if pattern != "" && strings.Contains(text, pattern) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // scoreMaterialDoc 关键词命中计分（文件名权重 3，正文开头权重 1）

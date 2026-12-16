@@ -7,8 +7,6 @@ package common
 import (
 	"sort"
 	"strings"
-
-	pCommon "my.favorite/platformutility/common"
 )
 
 const (
@@ -58,6 +56,11 @@ func (NopSopContentPolicy) DigestMaterials(req SopDigestRequest) (text string, u
 	return sb.String(), used
 }
 
+func (NopSopContentPolicy) DigestMaterialsSplit(req SopDigestRequest) SopMaterialDigest {
+	text, used := NopSopContentPolicy{}.DigestMaterials(req)
+	return SopMaterialDigest{Section: text, SectionUsed: used}
+}
+
 func (NopSopContentPolicy) SectionTitle(string) string { return BizBlankString }
 
 func (NopSopContentPolicy) SectionHeading(string) string { return BizBlankString }
@@ -68,37 +71,42 @@ func (NopSopContentPolicy) StripLeadingHeading(text, section string, maxStrip in
 
 func (NopSopContentPolicy) SectionOutputBudgetTokens(string) int { return 0 }
 
-func (NopSopContentPolicy) RoleSystemPrompt(role string) string {
+func (NopSopContentPolicy) RolePrompt(role string) string {
 	return "你是执行本步骤的助手。严格按任务要求输出；材料中没有的信息不要编造，无法确认的内容如实说明。"
 }
 
-func (NopSopContentPolicy) TaskInstruction(req SopTaskInstructionRequest) string {
+func (NopSopContentPolicy) CommonInstruction(req SopTaskInstructionRequest) string {
 	var sb strings.Builder
-	sb.WriteString("本次任务：")
-	if req.Section != pCommon.BlankString {
-		sb.WriteString("处理「" + req.Section + "」")
-	} else if req.Action != pCommon.BlankString {
-		sb.WriteString("执行 " + req.Action + " 任务")
-	} else {
-		sb.WriteString(req.TaskID)
-	}
-	sb.WriteString("\n")
-
-	if req.Produces != pCommon.BlankString {
-		sb.WriteString("产物名：" + req.Produces + "\n")
-	}
-	if len(req.Needs) > 0 {
-		sb.WriteString("依赖产物：" + strings.Join(req.Needs, "、") + "\n")
-	}
-
-	sb.WriteString("\n要求：\n")
+	sb.WriteString("要求：\n")
 	sb.WriteString("1. 只输出本任务要求的内容，不要复述任务描述。\n")
 	if req.ForbidInvent {
 		sb.WriteString("2. 材料中查不到的信息必须明确写「未见」或「待补充」，严禁编造。\n")
 	} else {
 		sb.WriteString("2. 无法确认的内容如实说明，不要编造。\n")
 	}
-	sb.WriteString("3. 不要引用与本任务无关的材料片段。\n")
+
+	sb.WriteString("3. 不要引用于本任务无关的材料片段。\n")
+	return sb.String()
+}
+
+func (NopSopContentPolicy) TaskInstruction(req SopTaskInstructionRequest) string {
+	var sb strings.Builder
+	sb.WriteString("本次任务：")
+	if req.Section != BizBlankString {
+		sb.WriteString("处理「" + req.Section + "」")
+	} else if req.Action != BizBlankString {
+		sb.WriteString("执行 " + req.Action + " 任务")
+	} else {
+		sb.WriteString(req.TaskID)
+	}
+	sb.WriteString("\n")
+
+	if req.Produces != BizBlankString {
+		sb.WriteString("产物名：" + req.Produces + "\n")
+	}
+	if len(req.Needs) > 0 {
+		sb.WriteString("依赖产物：" + strings.Join(req.Needs, "、") + "\n")
+	}
 
 	return sb.String()
 }
@@ -117,20 +125,11 @@ func (NopPlanDisplayPolicy) TaskHeaders(ISpec) map[string]string { return nil }
 
 var _ IPlanDisplayPolicy = NopPlanDisplayPolicy{}
 
-// GetPlanDisplayPolicy 取展示策略
-func GetPlanDisplayPolicy(policy IPlanDisplayPolicy) IPlanDisplayPolicy {
-	if policy == nil {
-		return NopPlanDisplayPolicy{}
-	}
+type NopResultPolicy struct{}
 
-	return policy
-}
+var _ ISopResultPolicy = NopResultPolicy{}
 
-// GetContentPolicy 取策略,nil 返回Nop
-func GetContentPolicy(policy ISopContentPolicy) ISopContentPolicy {
-	if policy == nil {
-		return NopSopContentPolicy{}
-	}
-
-	return policy
+func (NopResultPolicy) ReportArtifactName(spec ISpec) string { return BizBlankString }
+func (NopResultPolicy) DescribeIssue(req SopIssueRequest) (SopIssueAdvice, bool) {
+	return SopIssueAdvice{}, false
 }

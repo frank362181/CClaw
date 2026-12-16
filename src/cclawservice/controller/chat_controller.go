@@ -69,7 +69,7 @@ func GetChatController(cfg config.ChatConfig, svc pService.IService, cc concurre
 // @Param		SIGNATURE		query	string	true	"请求内容的签名"
 // @Success 	200				{object}	basic.CommonResponse
 // @Failure		400				{object}	basic.CommonResponse
-// @Router		/api/GetSessions [post]
+// @Router		/api/getSessions [post]
 func (cc *ChatController) GetSessions(c *gin.Context) {
 	chatService, ok := cc.getChattingService(c)
 	if !ok {
@@ -111,7 +111,7 @@ func (cc *ChatController) GetSessions(c *gin.Context) {
 // @Param		body			body	request.SessionTurnsRequest true "会话标识"
 // @Success 	200				{object}	basic.CommonResponse
 // @Failure		400				{object}	basic.CommonResponse
-// @Router		/api/GetSessionTurns [post]
+// @Router		/api/getSessionTurns [post]
 func (cc *ChatController) GetSessionTurns(c *gin.Context) {
 	chatService, ok := cc.getChattingService(c)
 	if !ok {
@@ -355,6 +355,46 @@ func (cc *ChatController) InterruptChat(c *gin.Context) {
 	}
 
 	basic.GetBaseResponser().Success(c, http.StatusOK, basic.ConstSuccessCode, basic.ConstSuccess, nil)
+}
+
+// ViewFile 读取已生成的报告文件内容(供 UI 查看报告)
+//
+//	@Summary		查看报告文件
+//	@Description	按 plan.result.reportPath 读取报告文件正文;仅允许读取 <workspace>/reports 下的文件
+//	@Tags			聊天管理
+//	@Accept			json
+//	@Produce		json
+//	@Param			AUTHORIZATION	header		string							true	"Login成功返回后得到的token"
+//	@Param			NONCE			query		string							true	"盐"
+//	@Param			TIMESTAMP		query		string							true	"数值,表示请求端请求的时间(秒数)"
+//	@Param			SIGNATURE		query		string							true	"对请求内容的签名"
+//	@Param			body			body		request.ChatViewFileRequest	true	"报告文件路径"
+//	@Success		200				{object}	basic.CommonResponse
+//	@Failure		400				{object}	basic.CommonResponse
+//	@Router			/api/chat/viewReport [post]
+func (cc *ChatController) ViewFile(c *gin.Context) {
+	chatService, ok := cc.getChattingService(c)
+	if !ok {
+		return
+	}
+
+	if _, ok := getAuthentication(c); !ok {
+		return
+	}
+
+	var req request.ChatViewFileRequest
+	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
+		respondKind(c, myException.ChatParameterKind)
+		return
+	}
+
+	chunk, err := chatService.ReadReportFile(req.Path, req.Offset, req.Limit)
+	if err != nil {
+		respondChatError(c, err)
+		return
+	}
+
+	basic.GetBaseResponser().Success(c, http.StatusOK, basic.ConstSuccessCode, basic.ConstSuccess, chunk)
 }
 
 // ================================ private functions & methods ===============================

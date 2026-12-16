@@ -149,6 +149,7 @@ type PlanModeEngineInput struct {
 	LLM     chatCommon.ISopLLMInvoker
 	Checker bizCommon.ISOPChecker
 	Content bizCommon.ISopContentPolicy // 内容策略：材料摘要/标题/指令
+	Result  bizCommon.ISopResultPolicy  // 结果表述策略:面向业务人员的问题标记/描述/建议
 
 	StartAt time.Time
 }

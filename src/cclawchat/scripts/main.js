@@ -9,8 +9,8 @@ import { API } from './modules/api.js';
 import { Auth } from './modules/auth.js';
 import { StreamEngine } from './modules/stream.js';
 import { LoginPage } from './modules/login.js';
-import { ChatPage } from './modules/chat.js?v=20261215a';
-import { HomePage } from './modules/home.js?v=20261215a';
+import { ChatPage } from './modules/chat.js?v=20261216b';
+import { HomePage } from './modules/home.js?v=20261216b';
 import { mountComponent } from './modules/component.js';
 import { CONFIG } from './modules/config.js';
 

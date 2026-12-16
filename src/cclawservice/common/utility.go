@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -38,6 +39,27 @@ func IsDryRun() bool {
 	}
 
 	return false
+}
+
+// ResolveReportFilePath 解析并校验报告文件路径:必须落在rootDir目录内
+func ResolveReportFilePath(reportPath string, rootDir string) (string, error) {
+	rootDir, err := filepath.EvalSymlinks(rootDir)
+	if err != nil {
+		return pCommon.BlankString, pException.FilePathErrorEx2("report root unavailable:%s", err.Error())
+	}
+
+	// 先清理路径再解析符号连接:防止软链接把路径指向报告所在的真实路径
+	resolvedPath, err := filepath.EvalSymlinks(filepath.Clean(reportPath))
+	if err != nil {
+		return pCommon.BlankString, pException.FilePathErrorEx2("report file unavailable:%s, error = %s", reportPath, err.Error())
+	}
+
+	rel, err := filepath.Rel(rootDir, resolvedPath)
+	if err != nil || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return pCommon.BlankString, pException.FilePathErrorEx("report file unavailable: path out of report root")
+	}
+
+	return resolvedPath, nil
 }
 
 func FallbackText(value, fallback string) string {

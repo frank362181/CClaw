@@ -93,7 +93,7 @@ func (sn *DdNegotiationSpec) DecodeParams(raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("unmarshal negotiationArgument: %w", err)
 	}
 
-	return ReportSpec{
+	return NReportSpec{
 		ProjectDir: strings.TrimSpace(arg.ProjectDir),
 		ReportKind: arg.ReportKind,
 		OCR:        arg.OCR,
@@ -101,7 +101,7 @@ func (sn *DdNegotiationSpec) DecodeParams(raw json.RawMessage) (any, error) {
 }
 
 func (sn *DdNegotiationSpec) ToSpec(raw any, fm hCommon.SkillFrontMatter) (common.ISpec, bool) {
-	decoded, ok := raw.(ReportSpec)
+	decoded, ok := raw.(NReportSpec)
 	if !ok {
 		return nil, false
 	}
@@ -110,7 +110,7 @@ func (sn *DdNegotiationSpec) ToSpec(raw any, fm hCommon.SkillFrontMatter) (commo
 }
 
 func (sn *DdNegotiationSpec) Validate(spec common.ISpec, fm hCommon.SkillFrontMatter) []string {
-	reportSpec, ok := spec.(ReportSpec)
+	reportSpec, ok := spec.(NReportSpec)
 	if !ok {
 		return []string{"内部错误:需求规约类型不匹配"}
 	}
@@ -129,7 +129,7 @@ func (sn *DdNegotiationSpec) Validate(spec common.ISpec, fm hCommon.SkillFrontMa
 }
 
 func (sn *DdNegotiationSpec) Default(fm hCommon.SkillFrontMatter) (common.ISpec, []string) {
-	candidate := NormalizeReportSpec(ReportSpec{
+	candidate := NormalizeReportSpec(NReportSpec{
 		ProjectDir: sn.defaultProjectDir,
 		ReportKind: DefaultReportKind,
 		OCR:        DefaultOCRMode,
@@ -179,7 +179,7 @@ func (sn *DdNegotiationSpec) FormatIssuesForUser(issues []string) string {
 }
 
 func (sn *DdNegotiationSpec) EnsureID(spec common.ISpec, persisted map[string]string) common.ISpec {
-	reportSpec, ok := spec.(ReportSpec)
+	reportSpec, ok := spec.(NReportSpec)
 	if !ok {
 		return spec
 	}
@@ -200,7 +200,7 @@ func (sn *DdNegotiationSpec) EnsureID(spec common.ISpec, persisted map[string]st
 }
 
 func (sn *DdNegotiationSpec) PrepareOutput(spec common.ISpec) error {
-	reportSpec, ok := spec.(ReportSpec)
+	reportSpec, ok := spec.(NReportSpec)
 	if !ok {
 		return nil
 	}
@@ -215,7 +215,7 @@ func (sn *DdNegotiationSpec) PrepareOutput(spec common.ISpec) error {
 }
 
 func (sn *DdNegotiationSpec) ReadPaths(spec common.ISpec) []string {
-	reportSpec, ok := spec.(ReportSpec)
+	reportSpec, ok := spec.(NReportSpec)
 	if !ok {
 		return nil
 	}

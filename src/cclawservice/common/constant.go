@@ -37,6 +37,9 @@ const (
 
 	DefaultQueryWindow     = 24 * 60 * 60 // 默认查询数据的时间窗口
 	DefaultQueryWindowWeek = DefaultQueryWindow * 7
+
+	ReportFileChunkDefaultBytes = 64 * 1024  // 默认分片大小(字节)
+	ReportFileChunkMaxBytes     = 512 * 1024 // 单次请求可要到的最大分片(字节)
 )
 
 const (
@@ -68,9 +71,10 @@ const (
 	RelativeChatStreamUrl    = "/chat/stream"
 	RelativeChatInterruptUrl = "/chat/interrupt"
 	RelativeChatApprovalUrl  = "/chat/approve"
+	RelativeReportUrl        = "/chat/viewReport"
 
-	RelativeGetSessionsUrl     = "/GetSessions"
-	RelativeGetSessionTurnsUrl = "/GetSessionTurns"
+	RelativeGetSessionsUrl     = "/getSessions"
+	RelativeGetSessionTurnsUrl = "/getSessionTurns"
 
 	RelativeDiagnosticUrl             = "/diagnostic"
 	RelativeDiagnosticTaskExportUrl   = "/diagnostic/export"
@@ -126,6 +130,8 @@ const (
 	ChatStatusPlanTaskDone    = "plan.task.done"     // 某一步完成
 	ChatStatusPlanDegraded    = "plan.task.degraded" // 某一个完成但内容是占位符
 	ChatStatusPlanTaskSkipped = "plan.task.skipped"  // 某一步跳过/阻塞/取消
+	ChatStatusPlanSkipped     = "plan.task.skipped"  // 某一步跳过
+	ChatStatusPlanResult      = "plan.result"        // 执行结论(JSON:结论+问题清单+报告文件)
 
 	// ChatToolEventIntent 工具调用过程中的阶段(tool 事件的 phase 值,下发前端;前端按此渲染状态,不可改名)
 	ChatToolEventIntent   = "intent"   // 模型声明将调用工具

@@ -46,8 +46,8 @@ func testArguments() chatCommon.PlanArguments {
 	return args
 }
 
-func testSpec() npa.ReportSpec {
-	return npa.ReportSpec{ProjectDir: "bin/workspace/10罗勇兴", ArchiveNo: "10罗勇兴", Today: "2026-11-13"}
+func testSpec() npa.NReportSpec {
+	return npa.NReportSpec{ProjectDir: "bin/workspace/10罗勇兴", ArchiveNo: "10罗勇兴", Today: "2026-11-13"}
 }
 
 // TestBuildPlanExpandsSectionsAndMerge 章节展开 + merge 生成 + 条件模板计数。

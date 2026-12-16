@@ -588,3 +588,23 @@ func Unknowns(left, allowed []string) []string {
 
 	return out
 }
+
+// TrimIncompleteUTF8Tail 去掉分片尾部被截断的多字节字符(最多回退 3 字节);
+// 非 UTF-8 内容原样返回, 不因编码问题丢数据。
+func TrimIncompleteUTF8Tail(buf []byte) []byte {
+	for i := 1; i <= utf8.UTFMax && i <= len(buf); i++ {
+		b := buf[len(buf)-i]
+		if b < utf8.RuneSelf {
+			return buf // 尾部是 ASCII: 字符完整
+		}
+		if b&0xC0 == 0x80 {
+			continue // 续字节: 继续往前找首字节
+		}
+		// 找到多字节首字节: 从它起到分片尾是否构成完整 rune
+		if r, size := utf8.DecodeRune(buf[len(buf)-i:]); r == utf8.RuneError && size <= 1 {
+			return buf[:len(buf)-i]
+		}
+		return buf
+	}
+	return buf
+}

@@ -354,11 +354,12 @@ type LLMTaskRequest struct {
 	Cite         string // contract.cite: required = 出现数字必须带来源
 	ForbidInvent bool   // contract.forbid_invent: 缺字段必须写 "未见/待补充"
 
-	System      string                        // 系统提示词(角色+写作契约)
-	Instruction string                        // 本段写作要求(不含材料)
-	Materials   map[string]bizCommon.Artifact // 依赖产物(由invoker按预算读正文)
-	Budget      int                           // 材料正文上限, 0 = 默认值
-	MaxTokens   int                           // 输出上限,0 取 provider默认
+	RolePrompt        string                        // 系统提示词(角色+写作契约)
+	CommonInstruction string                        /// 各任务公共的写作要求
+	Instruction       string                        // 本段写作要求(不含材料)
+	Materials         map[string]bizCommon.Artifact // 依赖产物(由invoker按预算读正文)
+	Budget            int                           // 材料正文上限, 0 = 默认值
+	MaxTokens         int                           // 输出上限,0 取 provider默认
 }
 
 // LLMTaskResponse 一次任务请求后的返回值

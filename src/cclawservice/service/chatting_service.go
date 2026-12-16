@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"my.favorite/cclawservice/biz"
 	bizCommon "my.favorite/cclawservice/biz/common"
@@ -20,6 +23,7 @@ import (
 	"my.favorite/cclawservice/model/dataaccessor"
 	"my.favorite/cclawservice/model/dataobject"
 	"my.favorite/cclawservice/model/repo"
+	"my.favorite/cclawservice/request"
 	"my.favorite/cclawservice/runtime"
 	chatCommon "my.favorite/cclawservice/runtime/common"
 	"my.favorite/cclawservice/runtime/plan_mode"
@@ -274,6 +278,87 @@ func (s *ChattingService) Interrupt(sender, sessionId, turnId string) error {
 	}
 
 	return nil
+}
+
+// ReadReportFile 分片读取报告文件内容(供 UI 查看报告)
+//   - reportPath 必须落在 <exeDir>/workspace/reports 之内(拒绝任意文件读取)
+//   - offset/limit 以字节为单位; limit<=0 用默认值(64KB), 超过上限自发收敛到上限
+//   - 分片尾部会回退到 UTF-8 字符边界, 前端按 next 顺序请求即可拼出完整正文
+//   - 同文件同分片命中内存 LRU 缓存; 文件被重新生成(大小/修改时间变化)后自动失效
+func (s *ChattingService) ReadReportFile(filePath string, offset int64, limit int) (*request.ReportFileChunkView, error) {
+	filePath = strings.TrimSpace(filePath)
+	if len(filePath) == 0 {
+		return nil, pException.ParameterEmptyErrorEx2("chattingService.ReadReportFile: empty report path")
+	}
+
+	resolved, err := common.ResolveReportFilePath(filePath, filepath.Join(hCommon.BuildServiceWorkspaceRoot(), "reports"))
+	if err != nil {
+		return nil, err
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil || info.IsDir() {
+		return nil, pException.FilePathErrorEx2("report file unavailable:%s", filePath)
+	}
+
+	size := info.Size()
+	modTimeNano := info.ModTime().UnixNano()
+
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > size {
+		offset = size
+	}
+	if limit <= 0 {
+		limit = common.ReportFileChunkDefaultBytes
+	}
+	if limit > common.ReportFileChunkMaxBytes {
+		limit = common.ReportFileChunkMaxBytes
+	}
+	if limit < utf8.UTFMax {
+		// 至少要放得下一个 UTF-8 字符, 否则尾部回退后可能一个字节都读不到
+		limit = utf8.UTFMax
+	}
+
+	view := &request.ReportFileChunkView{
+		Name:   filepath.Base(resolved),
+		Path:   resolved,
+		Offset: offset,
+		Next:   offset,
+		Size:   size,
+	}
+	if offset >= size {
+		return view, nil // 已到文件尾: 空分片, next == size
+	}
+
+	key := pCommon.GenerateChunkKey(resolved, offset, limit, size, modTimeNano)
+
+	if content, next, hit := pCommon.GetChunkCache().Get(key); hit {
+		view.Content = string(content)
+		view.Next = next
+		view.Cached = true
+		return view, nil
+	}
+
+	file, err := os.Open(resolved)
+	if err != nil {
+		return nil, pException.FilePathErrorEx2("open report failed:%s", err.Error())
+	}
+	defer func(file *os.File) {
+		_ = file.Close()
+	}(file)
+
+	content, next, err := pCommon.ReadFileChunk(file, size, offset, limit)
+	if err != nil {
+		return nil, pException.ParameterEmptyErrorEx2("read report failed:%s", err.Error())
+	}
+
+	pCommon.GetChunkCache().Put(key, content, next)
+
+	view.Content = string(content)
+	view.Next = next
+	return view, nil
 }
 
 // ============================= private functions ===================================
@@ -570,6 +655,7 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 		LLM:       plan_mode.NewSopLLMInvoker(turn, s.planModeTransport, sopPolicies.Content),
 		Checker:   sopPolicies.Checker, //plan_mode.NewSopLLMChecker(turn),
 		Content:   sopPolicies.Content,
+		Result:    sopPolicies.Result,
 		StartAt:   start,
 	})
 	if runErr != nil {

@@ -154,8 +154,14 @@ func (engine *PlanModeEngine) Run(ctx context.Context, engineInput PlanModeEngin
 		return PlanModeEngineOutput{}, err
 	}
 
+	summary := BuildSOPResultSummary(planResult, engineInput.Plan, len(engineInput.Plan.Tasks), content, engineInput.Result)
+	if payload, marshalErr := pCommon.MarshalJson(summary); marshalErr == nil {
+		sink.OnStatus(cCommon.ChatStatusPlanResult, payload)
+	} else {
+		logging.LogWarnF("plan mode: marshal result summary failed, turn=%s,error=%s", engineInput.TurnID, marshalErr.Error())
+	}
 	return PlanModeEngineOutput{
-		Answer: GetSOPChatResultSummary(planResult, len(engineInput.Plan.Tasks)),
+		Answer: FormatSOPResultSummary(summary), //GetSOPChatResultSummary(planResult, len(engineInput.Plan.Tasks)),
 		State:  planResult.State,
 		Gaps:   planResult.Gaps,
 		Waves:  planResult.Waves,

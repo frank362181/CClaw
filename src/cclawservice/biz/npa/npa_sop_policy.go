@@ -28,6 +28,11 @@ var _ common.ISopContentPolicy = NReportContentPolicy{}
 func NewReportContentPolicy() common.ISopContentPolicy { return NReportContentPolicy{} }
 
 func (NReportContentPolicy) DigestMaterials(req common.SopDigestRequest) (string, int) {
+	digest := BuildSectionMaterialDigest(req.Section, req.Materials, req.Budget)
+	return digest.Text(), digest.Used()
+}
+
+func (NReportContentPolicy) DigestMaterialsSplit(req common.SopDigestRequest) common.SopMaterialDigest {
 	return BuildSectionMaterialDigest(req.Section, req.Materials, req.Budget)
 }
 
@@ -43,24 +48,11 @@ func (NReportContentPolicy) SectionOutputBudgetTokens(section string) int {
 	return getSectionOutputBudgetTokens(section)
 }
 
-func (NReportContentPolicy) RoleSystemPrompt(role string) string { return getNPARoleStringPrompt(role) }
+func (NReportContentPolicy) RolePrompt(role string) string { return getNPARoleStringPrompt(role) }
 
-// TaskInstruction 尽调报告的写作契约(原 runtime/common.BuildLLMTaskRequest 里的硬编码段落)
-func (NReportContentPolicy) TaskInstruction(req common.SopTaskInstructionRequest) string {
+// CommonInstruction 公共的prompt,所有章节都放在最前面
+func (NReportContentPolicy) CommonInstruction(req common.SopTaskInstructionRequest) string {
 	var sb strings.Builder
-	sb.WriteString("本次任务：")
-	if req.Section != common.BizBlankString {
-		sb.WriteString("撰写报告章节「" + getSectionTitle(req.Section) + "」")
-	} else {
-		sb.WriteString("执行 " + req.Action + " 任务")
-	}
-	sb.WriteString("\n")
-	if req.Produces != common.BizBlankString {
-		sb.WriteString("产物名：" + req.Produces + "\n")
-	}
-	if len(req.Needs) > 0 {
-		sb.WriteString("依赖产物：" + strings.Join(req.Needs, "、") + "\n")
-	}
 	sb.WriteString("\n要求：\n")
 	sb.WriteString("1. **不要输出任何章节标题**（`#`/`##` 开头的一级、二级标题由系统统一添加），直接从「### （一）…」等正文小节开始。\n")
 	if strings.EqualFold(req.Cite, "required") {
@@ -80,6 +72,25 @@ func (NReportContentPolicy) TaskInstruction(req common.SopTaskInstructionRequest
 	// 金额统一千分位，便于人工核对（本轮六节写成 1171449，其它节写成 1,171,449）
 	sb.WriteString("6. 金额一律使用千分位（如 1,171,449 元），百分比保留一位小数。\n")
 
+	return sb.String()
+}
+
+// TaskInstruction 尽调报告的写作契约(原 runtime/common.BuildLLMTaskRequest 里的硬编码段落)
+func (NReportContentPolicy) TaskInstruction(req common.SopTaskInstructionRequest) string {
+	var sb strings.Builder
+	sb.WriteString("本次任务：")
+	if req.Section != common.BizBlankString {
+		sb.WriteString("撰写报告章节「" + getSectionTitle(req.Section) + "」")
+	} else {
+		sb.WriteString("执行 " + req.Action + " 任务")
+	}
+	sb.WriteString("\n")
+	if req.Produces != common.BizBlankString {
+		sb.WriteString("产物名：" + req.Produces + "\n")
+	}
+	if len(req.Needs) > 0 {
+		sb.WriteString("依赖产物：" + strings.Join(req.Needs, "、") + "\n")
+	}
 	return sb.String()
 }
 

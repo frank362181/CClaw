@@ -291,6 +291,7 @@ func (m *ServiceMain) SetupChatController() error {
 	urlFunMap[cCommon.RelativeChatStreamUrl] = chatController.ChatStream
 	urlFunMap[cCommon.RelativeChatApprovalUrl] = chatController.ApproveChat
 	urlFunMap[cCommon.RelativeChatInterruptUrl] = chatController.InterruptChat
+	urlFunMap[cCommon.RelativeReportUrl] = chatController.ViewFile
 	urlFunMap[cCommon.RelativeGetSessionsUrl] = chatController.GetSessions
 	urlFunMap[cCommon.RelativeGetSessionTurnsUrl] = chatController.GetSessionTurns
 

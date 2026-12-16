@@ -6,7 +6,6 @@ package plan_mode
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	bizCommon "my.favorite/cclawservice/biz/common"
@@ -87,93 +86,93 @@ func IsTerminal(status string) bool {
 	}
 }
 
-// GetSOPChatResultSummary 面向用户的执行摘要
-// 分母"计划任务总数"而不是"已进 TaskStates的数量"
-// 否则波次中断会把共N步报成只执行 n 步
-func GetSOPChatResultSummary(result chatCommon.PlanResult, total int) string {
-	if result.State == nil {
-		return pCommon.BlankString
-	}
-
-	count := make(map[string]int, 8)
-	for _, st := range result.State.TaskStates {
-		count[st.Status]++
-	}
-	lines := make([]string, 0, 6)
-	lines = append(lines, fmt.Sprintf("计划 %d 个步骤(成功 %d,降级 %d,失败 %d,阻塞 %d,跳过 %d,取消 %d)。",
-		total,
-		count[chatCommon.StatusSucceeded],
-		count[chatCommon.StatusDegraded],
-		count[chatCommon.StatusFailed]+count[chatCommon.StatusTimeout],
-		count[chatCommon.StatusBlocked],
-		count[chatCommon.StatusSkipped],
-		count[chatCommon.StatusCanceled],
-	))
-	degraded := make([]string, 0, 2)
-	for taskId, st := range result.State.TaskStates {
-		if st.Status == chatCommon.StatusDegraded {
-			degraded = append(degraded, taskId)
-		}
-	}
-	if len(degraded) > 0 {
-		sort.Strings(degraded)
-		lines = append(lines, fmt.Sprintf("降级 %d 段（内容为占位，需人工补写）：%s", len(degraded), strings.Join(degraded, "、")))
-	}
-	if names := result.State.SortedArtifacts(); len(names) > 0 {
-		lines = append(lines, "产出:"+strings.Join(names, "、"))
-	}
-
-	// 失败按"根因码"聚合:同一个code只列一次并给次数 + 首条细节
-	type cause struct {
-		count   int
-		detail  string
-		blocked bool // 是否阻断
-	}
-	causes := make(map[string]*cause, 4)
-	order := make([]string, 0, 4)
-	for _, gap := range result.Gaps {
-		if gap.Severity != chatCommon.SeverityFail {
-			continue
-		}
-
-		item, ok := causes[gap.Code]
-		if !ok {
-			item = &cause{detail: gap.Detail}
-			causes[gap.Code] = item
-			order = append(order, gap.Code)
-		}
-		item.count++
-		if item.detail == pCommon.BlankString {
-			item.detail = gap.Detail
-		}
-		if gap.Code == chatCommon.CodeTaskGateFailed {
-			item.blocked = true // 依赖被上游阻断,不是新问题
-		}
-	}
-
-	if len(order) > 0 {
-		sort.SliceStable(order, func(i, j int) bool { return !causes[order[i]].blocked && causes[order[j]].blocked })
-		parts := make([]string, 0, len(order))
-		for _, code := range order {
-			item := causes[code]
-			text := code
-			if item.count > 1 {
-				text = fmt.Sprintf("%s (%d)", code, item.count)
-			}
-			if item.detail != pCommon.BlankString {
-				text += "(" + pCommon.TruncateRunes(item.detail, 120, cCommon.TruncatedMarker) + ")"
-			}
-			parts = append(parts, text)
-		}
-		lines = append(lines, "未通过的校验："+strings.Join(parts, "；"))
-
-		if _, ok := causes[chatCommon.CodeTaskGateUnImplemented]; ok {
-			lines = append(lines, "说明：计划里有执行器未实现的任务类型（llm/check），报告未生成。")
-		}
-	}
-
-	return strings.Join(lines, "\n")
-}
+//// GetSOPChatResultSummary 面向用户的执行摘要
+//// 分母"计划任务总数"而不是"已进 TaskStates的数量"
+//// 否则波次中断会把共N步报成只执行 n 步
+//func GetSOPChatResultSummary(result chatCommon.PlanResult, total int) string {
+//	if result.State == nil {
+//		return pCommon.BlankString
+//	}
+//
+//	count := make(map[string]int, 8)
+//	for _, st := range result.State.TaskStates {
+//		count[st.Status]++
+//	}
+//	lines := make([]string, 0, 6)
+//	lines = append(lines, fmt.Sprintf("计划 %d 个步骤(成功 %d,降级 %d,失败 %d,阻塞 %d,跳过 %d,取消 %d)。",
+//		total,
+//		count[chatCommon.StatusSucceeded],
+//		count[chatCommon.StatusDegraded],
+//		count[chatCommon.StatusFailed]+count[chatCommon.StatusTimeout],
+//		count[chatCommon.StatusBlocked],
+//		count[chatCommon.StatusSkipped],
+//		count[chatCommon.StatusCanceled],
+//	))
+//	degraded := make([]string, 0, 2)
+//	for taskId, st := range result.State.TaskStates {
+//		if st.Status == chatCommon.StatusDegraded {
+//			degraded = append(degraded, taskId)
+//		}
+//	}
+//	if len(degraded) > 0 {
+//		sort.Strings(degraded)
+//		lines = append(lines, fmt.Sprintf("降级 %d 段（内容为占位，需人工补写）：%s", len(degraded), strings.Join(degraded, "、")))
+//	}
+//	if names := result.State.SortedArtifacts(); len(names) > 0 {
+//		lines = append(lines, "产出:"+strings.Join(names, "、"))
+//	}
+//
+//	// 失败按"根因码"聚合:同一个code只列一次并给次数 + 首条细节
+//	type cause struct {
+//		count   int
+//		detail  string
+//		blocked bool // 是否阻断
+//	}
+//	causes := make(map[string]*cause, 4)
+//	order := make([]string, 0, 4)
+//	for _, gap := range result.Gaps {
+//		if gap.Severity != chatCommon.SeverityFail {
+//			continue
+//		}
+//
+//		item, ok := causes[gap.Code]
+//		if !ok {
+//			item = &cause{detail: gap.Detail}
+//			causes[gap.Code] = item
+//			order = append(order, gap.Code)
+//		}
+//		item.count++
+//		if item.detail == pCommon.BlankString {
+//			item.detail = gap.Detail
+//		}
+//		if gap.Code == chatCommon.CodeTaskGateFailed {
+//			item.blocked = true // 依赖被上游阻断,不是新问题
+//		}
+//	}
+//
+//	if len(order) > 0 {
+//		sort.SliceStable(order, func(i, j int) bool { return !causes[order[i]].blocked && causes[order[j]].blocked })
+//		parts := make([]string, 0, len(order))
+//		for _, code := range order {
+//			item := causes[code]
+//			text := code
+//			if item.count > 1 {
+//				text = fmt.Sprintf("%s (%d)", code, item.count)
+//			}
+//			if item.detail != pCommon.BlankString {
+//				text += "(" + pCommon.TruncateRunes(item.detail, 120, cCommon.TruncatedMarker) + ")"
+//			}
+//			parts = append(parts, text)
+//		}
+//		lines = append(lines, "未通过的校验："+strings.Join(parts, "；"))
+//
+//		if _, ok := causes[chatCommon.CodeTaskGateUnImplemented]; ok {
+//			lines = append(lines, "说明：计划里有执行器未实现的任务类型（llm/check），报告未生成。")
+//		}
+//	}
+//
+//	return strings.Join(lines, "\n")
+//}
 
 func SpecFieldsChanged(before, after bizCommon.ISpec) bool {
 	if before == nil || after == nil {

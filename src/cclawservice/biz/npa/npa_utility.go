@@ -1,6 +1,7 @@
 package npa
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -98,8 +99,8 @@ func getNPARoleStringPrompt(role string) string {
 
 func getSectionTitle(section string) string {
 	key := strings.ToLower(strings.TrimSpace(section))
-	if key == "" {
-		return ""
+	if key == common.BizBlankString {
+		return common.BizBlankString
 	}
 
 	if title, ok := sectionHeading[key]; ok {
@@ -490,4 +491,67 @@ func materialRaw(artifact common.Artifact, limit int) string {
 	}
 
 	return raw
+}
+
+func stableCommonMaterialText(artifact common.Artifact, limit int) string {
+	raw := strings.TrimSpace(artifact.Context)
+	if raw == common.BizBlankString && artifact.AbsolutePath != common.BizBlankString {
+		if data, err := os.ReadFile(artifact.AbsolutePath); err == nil {
+			if strings.EqualFold(filepath.Ext(artifact.AbsolutePath), ".json") {
+				if stable, ok := stripVolatileMaterialJSON(data); ok {
+					raw = stable
+				} else {
+					raw = common.FlattenJSONEx(data)
+				}
+			} else {
+				raw = string(data)
+			}
+		}
+	} else if raw != common.BizBlankString && strings.HasPrefix(raw, "{") {
+		if stable, ok := stripVolatileMaterialJSON([]byte(raw)); ok {
+			raw = string(stable)
+		}
+	}
+
+	if limit <= 0 || limit > defaultSopCheckCorpusCapacity {
+		limit = defaultSopCheckCorpusCapacity
+	}
+
+	if len([]rune(raw)) > limit {
+		raw = common.TruncateRunes(raw, limit, common.TruncatedMarker)
+	}
+
+	return raw
+}
+
+// 公共结构化产物 JSON里"每轮必变、且与内容无关"的元数据字段
+// 它们位于material_metrics JSON的最前面,如果留在公共材料段开头,每一次run的公共前缀都会在system之后几百token
+// 处分叉 -> 跨轮次完全不中cache
+var volatileMaterialKey = []string{
+	"run_id", "run_dir", "manifest_file", "processed_at", "input",
+}
+
+// 提出JSON 里的易变元数据字段,并以确定性格式输出
+// encoding/json对 map按 key 排序,同一份内容每次输出逐字节一致
+func stripVolatileMaterialJSON(data []byte) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber() // 保留原始数字格式,避免 float64 精度/格式漂移
+
+	var root map[string]any
+	if err := dec.Decode(&root); err != nil {
+		return common.BizBlankString, false
+	}
+
+	for _, key := range volatileMaterialKey {
+		delete(root, key)
+	}
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent(common.BizBlankString, " ")
+	if err := enc.Encode(root); err != nil {
+		return common.BizBlankString, false
+	}
+
+	return strings.TrimSpace(buf.String()), true
 }

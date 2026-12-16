@@ -982,10 +982,12 @@ export const ChatPage = {
             }).join('')}</ul>`
             : '';
 
+        const reportName = String(result.reportName || '').trim() || this._planReportNameOf(reportPath);
         const reportHtml = reportPath
             ? `<div class="plan-result__report">
                 <span class="plan-result__label">报告文件</span>
-                <span class="plan-result__path" title="${this._escapeHtml(reportPath)}">${this._escapeHtml(reportPath)}</span>
+                <span class="plan-result__name">${this._escapeHtml(reportName)}</span>
+                <button type="button" class="plan-report-view" data-report-view title="查看报告文件内容">查看报告</button>
             </div>`
             : '';
 
@@ -994,6 +996,107 @@ export const ChatPage = {
             ${issuesHtml}
             ${reportHtml}
         </div>`;
+    },
+
+    /** 报告文件显示名：取路径最后一段（后端已给 reportName 时优先用它） */
+    _planReportNameOf(path) {
+        const text = String(path || '').trim();
+        if (!text) return '';
+        const parts = text.split(/[\\/]/);
+        return parts[parts.length - 1] || text;
+    },
+
+    /* ========== 报告文件查看（结论卡片「查看报告」） ==========
+       报告正文不在 plan.result 里下发（可能几百 KB），点「查看报告」时按 reportPath
+       调后端 /api/chat/viewReport 读取。弹窗只展示文件名与大小，不暴露存放路径；
+       读取失败时只提示失败原因。 */
+
+    _ensureReportModal() {
+        if (this._reportModal && this._reportModal.isConnected) return this._reportModal;
+
+        const host = this.comp?.root || this.els.messageList?.parentElement || document.body;
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-overlay report-modal';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.innerHTML = `
+            <div class="modal-box modal-box-report">
+                <div class="modal-title report-modal__name"></div>
+                <div class="report-modal__meta"></div>
+                <div class="report-modal__body">
+                    <pre class="report-modal__pre"></pre>
+                    <div class="report-modal__hint"></div>
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn-modal-confirm report-modal__close">关闭</button>
+                </div>
+            </div>`;
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) this.closeReportViewer();
+        });
+        overlay.querySelector('.report-modal__close')?.addEventListener('click', () => this.closeReportViewer());
+        host.appendChild(overlay);
+        this._reportModal = overlay;
+        return overlay;
+    },
+
+    /** 报告分片大小（字节）：按 next 顺序逐片拉取，避免一次把大文件整段塞进响应体 */
+    _REPORT_CHUNK_BYTES: 64 * 1024,
+
+    async openReportViewer(msgId) {
+        const result = this._findMessageById(msgId)?.plan?.result || null;
+        const reportPath = String(result?.reportPath || '').trim();
+        if (!reportPath) return;
+
+        const modal = this._ensureReportModal();
+        const name = String(result.reportName || '').trim() || this._planReportNameOf(reportPath);
+        const nameEl = modal.querySelector('.report-modal__name');
+        const metaEl = modal.querySelector('.report-modal__meta');
+        const preEl = modal.querySelector('.report-modal__pre');
+        const hintEl = modal.querySelector('.report-modal__hint');
+
+        nameEl.textContent = name;
+        metaEl.textContent = '';
+        preEl.textContent = '正在读取报告…';
+        hintEl.textContent = '';
+        modal.classList.add('show');
+
+        // 每次打开递增序号：关闭弹窗/重新打开/点其它报告后，旧的分片循环自动作废
+        const seq = (this._reportLoadSeq = (this._reportLoadSeq || 0) + 1);
+        const stale = () => seq !== this._reportLoadSeq;
+
+        let offset = 0;
+        let text = '';
+        try {
+            while (true) {
+                const data = (await API.getReportFile(reportPath,
+                    { offset, limit: this._REPORT_CHUNK_BYTES }, State.user?.token)) || {};
+                if (stale()) return;
+
+                text += String(data.content ?? '');
+                const size = Number(data.size) || 0;
+                const next = Number(data.next ?? size) || 0;
+                preEl.textContent = text || (next >= size ? '（报告内容为空）' : preEl.textContent);
+                if (size > 0) metaEl.textContent = this._formatBytes(size);
+
+                // 到文件尾（或服务端没再给内容）结束；否则按 next 继续拉下一片
+                if (next >= size || !data.content) break;
+
+                offset = next;
+                hintEl.textContent = `正在加载报告… ${this._formatBytes(offset)} / ${this._formatBytes(size)}`;
+            }
+            hintEl.textContent = '';
+        } catch (error) {
+            if (stale()) return;
+            // 已加载的部分保留，只提示失败原因（不暴露报告存放路径）
+            preEl.textContent = text;
+            hintEl.textContent = `暂时无法查看报告：${error?.message || '读取失败'}`;
+        }
+    },
+
+    closeReportViewer() {
+        this._reportLoadSeq = (this._reportLoadSeq || 0) + 1; // 让进行中的分片循环失效
+        this._reportModal?.classList.remove('show');
     },
 
     _makePlanCard(plan, msgId) {
@@ -1072,7 +1175,6 @@ export const ChatPage = {
                 <span class="plan-card__current-text">${progress.current ? `当前：${this._escapeHtml(progress.current)}${progress.currentNote ? `<span class="plan-card__current-note">${this._escapeHtml(progress.currentNote)}</span>` : ''}` : ''}</span>
                 ${elapsedHtml}
             </div>` : ''}
-            ${resultHtml}
             ${warnings.length ? `<ul class="plan-card__warnings">${warnings.map(w => `<li>⚠ ${this._escapeHtml(String(w))}</li>`).join('')}</ul>` : ''}
             ${this._renderPlanTargets(dag)}
             ${tasks.length ? `<div class="plan-card__toolbar">
@@ -1081,6 +1183,7 @@ export const ChatPage = {
                 </div>
             </div>` : ''}
             ${bodyHtml ? `<div class="plan-card__body">${bodyHtml}</div>` : ''}
+            ${resultHtml}
             ${approvalHtml}
         `;
 
@@ -1091,6 +1194,12 @@ export const ChatPage = {
                     if (!this._planViews) this._planViews = new Map();
                     this._planViews.set(msgId, btn.dataset.planView || 'list');
                     this.renderPlanCard(msgId);
+                });
+            });
+            card.querySelectorAll('[data-report-view]').forEach(btn => {
+                btn.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    this.openReportViewer(msgId);
                 });
             });
         }

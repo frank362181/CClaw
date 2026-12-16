@@ -85,7 +85,7 @@ func (o *OrchestratorStorage) Load(ctx context.Context, sessionId, turnId string
 		return nil, nil
 	}
 
-	var spec npa.ReportSpec
+	var spec npa.NReportSpec
 	if e := pCommon.UnmarshalJson(plan.SpecJson, &spec); e != nil {
 		logging.LogWarnF("orchestrator storage:broken spec_json,turn=%s,error=%s", turnId, e.Error())
 		return nil, nil

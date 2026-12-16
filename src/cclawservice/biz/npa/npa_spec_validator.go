@@ -26,8 +26,8 @@ type SpecSchema struct {
 	ReportKind []string `json:"reportKind" yaml:"reportKind"` // 受认可的报告类型
 }
 
-func NormalizeReportSpec(spec ReportSpec, fm hCommon.SkillFrontMatter) ReportSpec {
-	normalizedSpec := ReportSpec{
+func NormalizeReportSpec(spec NReportSpec, fm hCommon.SkillFrontMatter) NReportSpec {
+	normalizedSpec := NReportSpec{
 		ProjectDir: strings.TrimSpace(spec.ProjectDir),
 		ReportDir:  strings.TrimSpace(spec.ReportDir),
 		ArchiveNo:  strings.ToUpper(strings.TrimSpace(spec.ArchiveNo)),
@@ -52,7 +52,7 @@ func NormalizeReportSpec(spec ReportSpec, fm hCommon.SkillFrontMatter) ReportSpe
 	return normalizedSpec
 }
 
-func ValidateReportSpec(spec ReportSpec, fm hCommon.SkillFrontMatter) []SpecIssue {
+func ValidateReportSpec(spec NReportSpec, fm hCommon.SkillFrontMatter) []SpecIssue {
 	skillSchema := parseSpecSchema(fm.Schema)
 
 	issues := make([]SpecIssue, 0, 5)

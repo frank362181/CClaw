@@ -140,7 +140,7 @@ func BuildLLMTaskRequest(req PlanRequest, planTask PlanTask, repo *ArtifactMgr, 
 		budget = DefaultLLMTaskBudget
 	}
 
-	instruction := content.TaskInstruction(bizCommon.SopTaskInstructionRequest{
+	taskInstructionReq := bizCommon.SopTaskInstructionRequest{
 		SkillID:      req.PlanMem.SkillID,
 		TaskID:       planTask.ID,
 		Role:         planTask.Action,
@@ -152,24 +152,86 @@ func BuildLLMTaskRequest(req PlanRequest, planTask PlanTask, repo *ArtifactMgr, 
 		Cite:         planTask.Contract.Cite,
 		ForbidInvent: planTask.Contract.ForbidInvent,
 		MaxChars:     planTask.Contract.MaxChars,
-	})
+	}
+	commonInstruction := content.CommonInstruction(taskInstructionReq)
+	taskInstruction := content.TaskInstruction(taskInstructionReq)
 
 	// 章节预算输出的token
 	maxTokens := cost.ResolveLLMTaskMaxTokens(planTask.Contract.MaxTokens, planTask.Section, content) //planTask.Contract.MaxTokens
 	return LLMTaskRequest{
-		TurnID:       req.TurnID,
-		SessionID:    req.SessionID,
-		NegID:        req.PlanMem.NegID,
-		TaskID:       planTask.ID,
-		Role:         planTask.Action,
-		Section:      planTask.Section,
-		Policy:       planTask.Policy,
-		Cite:         planTask.Contract.Cite,
-		ForbidInvent: planTask.Contract.ForbidInvent,
-		System:       content.RoleSystemPrompt(planTask.Action),
-		Instruction:  instruction,
-		Materials:    materials,
-		Budget:       budget,
-		MaxTokens:    maxTokens,
+		TurnID:            req.TurnID,
+		SessionID:         req.SessionID,
+		NegID:             req.PlanMem.NegID,
+		TaskID:            planTask.ID,
+		Role:              planTask.Action,
+		Section:           planTask.Section,
+		Policy:            planTask.Policy,
+		Cite:              planTask.Contract.Cite,
+		ForbidInvent:      planTask.Contract.ForbidInvent,
+		RolePrompt:        content.RolePrompt(planTask.Action),
+		CommonInstruction: commonInstruction,
+		Instruction:       taskInstruction,
+		Materials:         materials,
+		Budget:            budget,
+		MaxTokens:         maxTokens,
 	}
+}
+
+// ============================ llm 任务 user prompt 组装 ============================
+//
+// 【前缀缓存契约】user 消息必须"静态在前、动态在后"：
+//  1. 公共写作要求     —— 同波次各任务逐字节一致
+//  2. 公共材料摘录     —— 结构化摘要 + 锚点材料，同波次各任务逐字节一致
+//  3. 本次任务专属指令 —— 章节名/产物名/依赖产物
+//  4. 本次任务专属材料 —— 章节专属产物 + 按章节关键词补选的材料
+//  5. 统计信息         —— 各任务字数不同，只能放最末尾
+//
+// 前缀中一旦出现随任务变化的字段（章节名、字数等），从该字节起之后的内容都会
+// 命中不了上游前缀缓存。
+const (
+	llmTaskCommonMaterialHeader  = "\n\n=== 材料摘录 ===\n"
+	llmTaskSectionDivider        = "\n\n=== 本次任务 ===\n"
+	llmTaskSectionMaterialHeader = "\n\n=== 补充材料 ===\n"
+)
+
+// BuildLLMTaskCommon 组装 user prompt的公共部分
+func BuildLLMTaskCommon(commonInstruction string, digest bizCommon.SopMaterialDigest) string {
+	var sb strings.Builder
+	writeLLMTaskPromptBlock(&sb, pCommon.BlankString, commonInstruction)
+	writeLLMTaskPromptBlock(&sb, llmTaskCommonMaterialHeader, digest.Common)
+
+	return sb.String()
+}
+
+func BuildLLMTaskUserPrompt(commonInstruction, taskInstruction string, digest bizCommon.SopMaterialDigest) string {
+	var sb strings.Builder
+
+	writeLLMTaskPromptBlock(&sb, pCommon.BlankString, commonInstruction)
+	writeLLMTaskPromptBlock(&sb, llmTaskCommonMaterialHeader, digest.Common)
+	writeLLMTaskPromptBlock(&sb, llmTaskSectionDivider, taskInstruction)
+	writeLLMTaskPromptBlock(&sb, llmTaskSectionMaterialHeader, digest.Section)
+
+	if used := digest.Used(); used > 0 &&
+		(strings.TrimSpace(digest.Common) != pCommon.BlankString || strings.TrimSpace(digest.Section) != pCommon.BlankString) {
+		// 字数统计逐任务不同:只能放在末尾
+		sb.WriteString("\n\n（材料摘录合计 " + fmt.Sprintf("%d", used) + " 字，超出部分已截断）")
+	}
+
+	return sb.String()
+}
+
+// =============================== private functions & methods =============================
+
+// 按固定格式追加一个 prompt块(空内容整体跳过)
+func writeLLMTaskPromptBlock(sb *strings.Builder, sep, body string) {
+	body = strings.TrimRight(strings.TrimSpace(body), "\n")
+	if body == pCommon.BlankString {
+		return
+	}
+
+	if sep != pCommon.BlankString {
+		sb.WriteString(sep)
+	}
+
+	sb.WriteString(body)
 }

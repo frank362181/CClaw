@@ -300,6 +300,37 @@ export const API = {
         return json;
     },
 
+    /**
+     * 分片读取已生成的报告文件（结论卡片「查看报告」）：POST /api/chat/viewReport。
+     * - 只允许读取 <workspace>/reports 下的文件（服务端校验，防任意文件读取）；
+     * - 报告可能很大，服务端按字节分片返回：offset 为本片起点，next 为下一片起点，
+     *   next >= size 即已到文件尾；分片尾部对齐到 UTF-8 字符边界，直接拼接即为完整正文；
+     * - 请求体参与签名，因此必须与实际发送的 JSON 完全一致（用同一个 body 对象序列化）。
+     * @param {string} path 报告文件绝对路径（来自 plan.result.reportPath）
+     * @param {{offset?:number, limit?:number}} [page] 分片参数（字节）
+     * @param {string} token 登录令牌（AUTHORIZATION 请求头）
+     * @returns {Promise<{name:string,path:string,offset:number,next:number,size:number,content:string,cached?:boolean}>}
+     */
+    async getReportFile(path, page = {}, token) {
+        const target = String(path || '').trim();
+        if (!target) throw new Error('缺少报告文件路径');
+
+        const body = { path: target, offset: Math.max(0, Number(page?.offset) || 0) };
+        const limit = Number(page?.limit) || 0;
+        if (limit > 0) body.limit = Math.floor(limit);
+
+        const TIMESTAMP = String(Math.floor(Date.now() / 1000));
+        const NONCE = getRandomNonce();
+        const SIGNATURE = await HmacSHA256Hex(CONFIG.SIGN_KEY, JSON.stringify(body) + TIMESTAMP + NONCE);
+
+        const json = await http.post('/chat/viewReport', body, {
+            params: { TIMESTAMP, NONCE, SIGNATURE },
+            headers: { AUTHORIZATION: token || '' },
+        });
+
+        return ensureOk(json, '读取报告文件失败');
+    },
+
     async login(username, password) {
         try {
             // 请求体：签名基于实际发送的 JSON 字符串计算
