@@ -5,13 +5,12 @@ import (
 	"regexp"
 )
 
-// 单字段保留的上限长度:超长字段进registry没有意义,还会撑爆日志
 const (
 	ModuleName     = "NPA" // 模块名称
 	maxFieldLength = 512
-)
 
-const (
+	MaxDraftArtifactBytes = 1024 * 1024 * 8
+
 	SpecFieldProjectDir = "project_dir" // 材料目录(原始材料,只读输入)
 	SpecFieldReportDir  = "report_dir"  // 报告产出目录(系统生成:<workspace>/reports/<archive_no>)
 	SpecFieldArchiveNo  = "archive_no"  // 档案号

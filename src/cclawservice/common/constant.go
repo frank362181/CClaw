@@ -11,13 +11,14 @@ package common
 
 // 注册用户类型
 const (
-	AccountCatPlatform   = iota //平台用户
+	AccountCatPlatform   = iota // 平台用户
 	AccountCatPerson            // 个人用户
-	AccountCatEnterprise        //企业用户
+	AccountCatEnterprise        // 企业用户
 )
 
 const (
-	DefaultRecordsLimit = 30 // 从数据库读取记录时返回的条数
+	DefaultRecordsLimit    = 20  // 从数据库读取记录时返回的条数
+	DefaultRecordsMaxLimit = 100 // 一次从数据查询最大的记录条数
 
 	// ContextAuthenticatedUser is the gin.Context key for the server-verified user.
 	ContextAuthenticatedUser = "cclaw.authenticatedUser"
@@ -29,11 +30,6 @@ const (
 
 	// DefaultMaxStreamConcurrency SSE 流并发闸默认上限:每实例的流式连接数。
 	DefaultMaxStreamConcurrency = 800 // DefaultAgentConcurrency
-
-	// DefaultAgentConcurrency 每 Agent 并发闸默认上限:t_agent.max_concurrent<=0 时采用。
-	DefaultAgentConcurrency = 8
-	// AgentGateWaitTimeout 获取每 Agent 并发许可的最长等待;超时返回 "Agent 忙"。
-	AgentGateWaitTimeout = 30
 
 	DefaultQueryWindow     = 24 * 60 * 60 // 默认查询数据的时间窗口
 	DefaultQueryWindowWeek = DefaultQueryWindow * 7
@@ -75,6 +71,9 @@ const (
 
 	RelativeGetSessionsUrl     = "/getSessions"
 	RelativeGetSessionTurnsUrl = "/getSessionTurns"
+
+	// RelativePlanResult 读取当前登录用户的尽职调查报告结果
+	RelativePlanResult = "/plan/results"
 
 	RelativeDiagnosticUrl             = "/diagnostic"
 	RelativeDiagnosticTaskExportUrl   = "/diagnostic/export"
@@ -130,7 +129,6 @@ const (
 	ChatStatusPlanTaskDone    = "plan.task.done"     // 某一步完成
 	ChatStatusPlanDegraded    = "plan.task.degraded" // 某一个完成但内容是占位符
 	ChatStatusPlanTaskSkipped = "plan.task.skipped"  // 某一步跳过/阻塞/取消
-	ChatStatusPlanSkipped     = "plan.task.skipped"  // 某一步跳过
 	ChatStatusPlanResult      = "plan.result"        // 执行结论(JSON:结论+问题清单+报告文件)
 
 	// ChatToolEventIntent 工具调用过程中的阶段(tool 事件的 phase 值,下发前端;前端按此渲染状态,不可改名)

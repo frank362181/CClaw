@@ -7,15 +7,148 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"my.favorite/cclawservice/biz/common"
+	"my.favorite/cclawservice/model/dataobject"
+	pCommon "my.favorite/platformutility/common"
 )
+
+func ArtifactText(artifact *dataobject.TArtifact) string {
+	if artifact == nil {
+		return ""
+	}
+	fields := DecodeArtifactFields(artifact.FieldsJson)
+	if content := strings.TrimSpace(fields[common.ArtifactContentField]); content != "" {
+		return content
+	}
+
+	path := strings.TrimSpace(artifact.Ref)
+	if path == "" {
+		path = strings.TrimSpace(fields["path"])
+	}
+	if path == "" {
+		return ""
+	}
+
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() > MaxDraftArtifactBytes {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func DecodeArtifactFields(fieldsJson string) map[string]string {
+	fields := make(map[string]string, 8)
+	if strings.TrimSpace(fieldsJson) == "" {
+		return fields
+	}
+	if err := pCommon.UnmarshalJson(fieldsJson, &fields); err != nil {
+		return make(map[string]string, 1)
+	}
+	return fields
+}
+
+func ExtractNpaAmounts(text string) (*float64, *float64) {
+	loan := pickAmountByPriority(text, npaLoanAmountRe, npaLoanAmountLabels)
+	def := pickAmountByPriority(text, npaDefaultAmountRe, npaDefaultAmountLabels)
+	return loan, def
+}
+
+// ================================ 金额抽取 ================================
+//
+// 当前 extracted_metrics 只有身份/合同编号类字段，没有金额；这里从 draft
+// 报告正文中按业务标签抽取。数组顺序即优先级：命中越靠前的标签优先。
+// 若后续业务有了结构化金额产物，直接替换 extractNpaAmounts 即可。
+
+const npaAmountPattern = `([0-9][0-9,]*(?:\.[0-9]+)?)[ \t]*(亿元|万元|元)`
+
+var (
+	npaLoanAmountLabels = []string{
+		"循环借款额度", "贷款总额", "贷款金额", "贷款本金", "借款本金",
+		"借款金额", "授信额度", "贷款额度", "债权本金", "本金余额", "积欠本金",
+	}
+
+	npaDefaultAmountLabels = []string{
+		"违约金额", "违约本金", "违约债务", "逾期金额", "逾期本金",
+		"欠款金额", "欠款本金", "合计债权", "债权合计", "暂合计",
+		"合计债务", "债务合计", "合计债权额", "债务总额", "债权总额",
+		"固定债权敞口", "债权敞口", "债务敞口", "合计",
+	}
+
+	npaLoanAmountRe    = buildLabeledAmountRegexp(npaLoanAmountLabels)
+	npaDefaultAmountRe = buildLabeledAmountRegexp(npaDefaultAmountLabels)
+)
+
+func buildLabeledAmountRegexp(labels []string) *regexp.Regexp {
+	quoted := make([]string, len(labels))
+	for i, label := range labels {
+		quoted[i] = regexp.QuoteMeta(label)
+	}
+	// 标签与金额之间允许少量连接词/符号（如“为/约/达/人民币/：/|”），
+	// 但限制 12 个字符且不跨行，避免跨句误匹配。
+	pattern := `(` + strings.Join(quoted, "|") + `)[^0-9\n]{0,12}?` + npaAmountPattern
+	return regexp.MustCompile(pattern)
+}
+
+func pickAmountByPriority(text string, re *regexp.Regexp, labels []string) *float64 {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+
+	rank := make(map[string]int, len(labels))
+	for i, label := range labels {
+		rank[label] = i
+	}
+
+	bestRank := len(labels) + 1
+	var bestValue *float64
+	for _, match := range re.FindAllStringSubmatch(text, -1) {
+		if len(match) < 4 {
+			continue
+		}
+		r, ok := rank[match[1]]
+		if !ok || r >= bestRank {
+			continue
+		}
+		value, ok := parseNpaAmount(match[2], match[3])
+		if !ok {
+			continue
+		}
+		bestRank = r
+		bestValue = new(value)
+		if bestRank == 0 {
+			break
+		}
+	}
+	return bestValue
+}
+
+func parseNpaAmount(number, unit string) (float64, bool) {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(number), ",", "")
+	value, err := strconv.ParseFloat(cleaned, 64)
+	if err != nil || value < 0 {
+		return 0, false
+	}
+	switch unit {
+	case "亿元":
+		value *= 1e8
+	case "万元":
+		value *= 1e4
+	}
+	return math.Round(value*100) / 100, true
+}
 
 // 创建报告目录
 func ensureReportDir(reportDir string) error {
@@ -509,7 +642,7 @@ func stableCommonMaterialText(artifact common.Artifact, limit int) string {
 		}
 	} else if raw != common.BizBlankString && strings.HasPrefix(raw, "{") {
 		if stable, ok := stripVolatileMaterialJSON([]byte(raw)); ok {
-			raw = string(stable)
+			raw = stable
 		}
 	}
 

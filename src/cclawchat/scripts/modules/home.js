@@ -8,14 +8,16 @@
  *   - 右上角聊天气泡：点击后由外部以抽屉方式打开 chat.html
  *
  * 高内聚：仅负责主页视图的渲染与交互。
- * 低耦合：不直接依赖 App / ChatPage，通过注入回调与外部协作；
+ * 低耦合：不直接依赖 App，通过注入回调与外部协作；
+ * 「我的工作台」的 DAG 查看复用 ChatPage 的计划卡片渲染（保证与聊天 UI 一致）；
  *         打开聊天抽屉、退出登录等跨组件动作交由外部处理。
  */
 
-import { getInitials, genId, escapeHtml, formatBytes } from '../utils/helper.js';
+import { getInitials, genId, escapeHtml, formatBytes, normalizeSessionId } from '../utils/helper.js';
 import { State } from './state.js';
 import { API } from './api.js';
 import { CONFIG, estimateCost } from './config.js';
+import { ChatPage } from './chat.js?v=20261216e';
 
 /* ---------- 内容页定义 ----------
    npa：默认落地页（左内容 + 右聊天左右分栏）；
@@ -93,130 +95,238 @@ const MOCK_SKILLS = [
     { id: 'mock-skill-3', name: '定时任务（示例）', icon: '⏰', desc: '按计划自动执行任务', enabled: false },
 ];
 
-/* ========== 我的工作台（NPA）：数据与本地存储 ========== */
-const NPA_STORAGE_PREFIX = 'cclaw_npa_data:';
+/* ========== 我的工作台（NPA）：执行结果（数据来自后端数据库） ========== */
 
 /* 「输出」面板：每轮对话的 token 用量最多保留多少行（超出丢弃最旧的） */
 const TOKEN_USAGE_MAX_ROWS = 50;
 
-const NPA_SEED = [
-    { name: '某地产集团不良资产包', defaultCount: 156, totalAmount: 32000, recoveredAmount: 8600, progress: 27, createdDate: '2026-03-12', households: [
-        { name: '恒信置业有限公司', assetAmount: 6800, defaultAmount: 4300, firstDefaultDate: '2025-11-03', recoveryScore: 45 },
-        { name: '龙腾建设集团有限公司', assetAmount: 5200, defaultAmount: 3100, firstDefaultDate: '2026-01-15', recoveryScore: 30 },
-        { name: '中盛商贸有限公司', assetAmount: 4100, defaultAmount: 2600, firstDefaultDate: '2025-08-22', recoveryScore: 55 },
-    ] },
-    { name: '制造业应收账款包', defaultCount: 84, totalAmount: 12500, recoveredAmount: 5200, progress: 42, createdDate: '2026-04-02', households: [
-        { name: '瑞丰机械制造有限公司', assetAmount: 3200, defaultAmount: 2100, firstDefaultDate: '2026-02-10', recoveryScore: 70 },
-        { name: '天成纺织有限公司', assetAmount: 2800, defaultAmount: 1700, firstDefaultDate: '2026-03-05', recoveryScore: 62 },
-    ] },
-    { name: '城商行不良贷款批量转让', defaultCount: 210, totalAmount: 58000, recoveredAmount: 0, progress: 5, createdDate: '2026-06-18', households: [
-        { name: '华宇建材有限公司', assetAmount: 9800, defaultAmount: 6200, firstDefaultDate: '2025-06-18', recoveryScore: 35 },
-        { name: '金桥物流有限公司', assetAmount: 7500, defaultAmount: 4800, firstDefaultDate: '2025-09-30', recoveryScore: 42 },
-        { name: '远大电子科技有限公司', assetAmount: 6600, defaultAmount: 3900, firstDefaultDate: '2025-12-12', recoveryScore: 58 },
-        { name: '蓝海餐饮管理有限公司', assetAmount: 5400, defaultAmount: 3300, firstDefaultDate: '2026-01-20', recoveryScore: 66 },
-    ] },
-    { name: '零售类小微企业不良包', defaultCount: 45, totalAmount: 6800, recoveredAmount: 6800, progress: 100, createdDate: '2026-01-08', households: [
-        { name: '晨光便利店', assetAmount: 120, defaultAmount: 80, firstDefaultDate: '2025-10-08', recoveryScore: 88 },
-        { name: '鑫源汽修部', assetAmount: 95, defaultAmount: 60, firstDefaultDate: '2025-12-15', recoveryScore: 80 },
-    ] },
-    { name: '基础设施类不良债权包', defaultCount: 96, totalAmount: 27600, recoveredAmount: 4200, progress: 15, createdDate: '2026-07-01', households: [
-        { name: '安泰工程承包有限公司', assetAmount: 7300, defaultAmount: 4400, firstDefaultDate: '2026-03-26', recoveryScore: 40 },
-        { name: '宏远市政工程有限公司', assetAmount: 5900, defaultAmount: 3600, firstDefaultDate: '2026-05-09', recoveryScore: 52 },
-    ] },
-];
-
-/* 户明细示例名称池（项目缺少明细数据时生成示例用，预留后端接入位置） */
-const NPA_HOUSEHOLD_NAME_POOL = [
-    '恒信置业有限公司', '龙腾建设集团有限公司', '中盛商贸有限公司', '华宇建材有限公司',
-    '金桥物流有限公司', '远大电子科技有限公司', '蓝海餐饮管理有限公司', '瑞丰机械制造有限公司',
-    '天成纺织有限公司', '安泰工程承包有限公司',
-];
-
-/* 获取项目户明细：优先使用项目自带明细，缺失时按项目生成示例明细 */
-function npaHouseholds(project) {
-    if (Array.isArray(project.households) && project.households.length) return project.households;
-    const count = Math.max(1, Math.min(Number(project.defaultCount) || 3, 6));
-    const total = Number(project.totalAmount) || 1000;
-    const seed = String(project.id || 'npa').split('').reduce((s, c) => s + c.charCodeAt(0), 0);
-    const list = [];
-    for (let i = 0; i < count; i++) {
-        const assetAmount = Math.round((total / count) * (0.35 + ((seed + i * 7) % 50) / 100) * 100) / 100;
-        const defaultAmount = Math.round(assetAmount * (0.55 + ((seed + i * 3) % 30) / 100) * 100) / 100;
-        const year = 2025 + (i % 2);
-        const month = String(1 + ((seed + i * 5) % 12)).padStart(2, '0');
-        const day = String(1 + ((seed + i * 11) % 28)).padStart(2, '0');
-        const defaultRate = assetAmount > 0 ? defaultAmount / assetAmount : 0.6;
-        list.push({
-            name: NPA_HOUSEHOLD_NAME_POOL[(seed + i) % NPA_HOUSEHOLD_NAME_POOL.length],
-            assetAmount,
-            defaultAmount,
-            firstDefaultDate: `${year}-${month}-${day}`,
-            // 回收评分：违约占比越低，回收可能性越高
-            recoveryScore: Math.max(5, Math.min(95, Math.round((1 - defaultRate) * 100))),
-        });
-    }
-    return list;
-}
-
-/* 不良资产项目本地存储（预留后端接入位置；当前按用户持久化到 localStorage） */
-const npaStore = {
-    _key(username) {
-        if (!username) return null;
-        return NPA_STORAGE_PREFIX + encodeURIComponent(username.toLowerCase());
-    },
-    load(username) {
-        const key = this._key(username);
-        if (!key) return [];
-        let projects = null;
-        try {
-            const raw = localStorage.getItem(key);
-            projects = raw ? JSON.parse(raw) : null;
-        } catch { projects = null; }
-        if (!Array.isArray(projects) || projects.length === 0) {
-            projects = NPA_SEED.map(s => ({ ...s, id: genId() }));
-            this.save(username, projects);
-        }
-        return projects;
-    },
-    save(username, projects) {
-        const key = this._key(username);
-        if (!key) return;
-        try { localStorage.setItem(key, JSON.stringify(projects)); } catch (e) { console.warn('NPA 项目保存失败:', e); }
-    },
+/* 执行记录状态 → 展示文案与样式（复用聊天计划卡片的 .plan-node-state 配色类） */
+const WB_STATUS = {
+    succeeded: { text: '已完成', cls: 'is-done' },
+    success: { text: '已完成', cls: 'is-done' },
+    done: { text: '已完成', cls: 'is-done' },
+    completed: { text: '已完成', cls: 'is-done' },
+    degraded: { text: '降级', cls: 'is-degraded' },
+    running: { text: '执行中', cls: 'is-running' },
+    pending: { text: '等待中', cls: 'is-running' },
+    executing: { text: '执行中', cls: 'is-running' },
+    in_progress: { text: '执行中', cls: 'is-running' },
+    failed: { text: '失败', cls: 'is-failed' },
+    error: { text: '失败', cls: 'is-failed' },
+    timeout: { text: '超时', cls: 'is-failed' },
+    blocked: { text: '阻塞', cls: 'is-blocked' },
+    skipped: { text: '跳过', cls: 'is-skipped' },
+    canceled: { text: '已取消', cls: 'is-skipped' },
+    cancelled: { text: '已取消', cls: 'is-skipped' },
 };
 
-function npaStatusText(progress) {
-    if (progress >= 100) return '已完成';
-    if (progress > 0) return '处置中';
-    return '未启动';
+/* 节点终态集合：用于计算工作台 DAG 卡片上的完成进度 */
+const WB_TERMINAL_STATUS = new Set([
+    'succeeded', 'success', 'done', 'completed', 'degraded',
+    'failed', 'error', 'timeout', 'blocked', 'skipped', 'canceled', 'cancelled',
+]);
+
+/* 兼容后端 camelCase / snake_case 字段 */
+function wbPick(obj, ...keys) {
+    for (const key of keys) {
+        if (obj && obj[key] !== undefined && obj[key] !== null) return obj[key];
+    }
+    return undefined;
 }
 
-function npaStatusClass(progress) {
-    if (progress >= 100) return 'done';
-    if (progress > 0) return 'doing';
-    return 'todo';
+function wbParseJson(value) {
+    if (typeof value === 'string') {
+        const text = value.trim();
+        if (!text) return null;
+        try { return JSON.parse(text); } catch { return null; }
+    }
+    return value && typeof value === 'object' ? value : null;
 }
 
-/* 分析进度直线颜色：进度 >= 50% 用绿色，否则用红色 */
-function npaProgressClass(progress) {
-    return Number(progress) >= 50 ? 'good' : 'bad';
+function wbToBool(value) {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value !== 0;
+    if (typeof value === 'string') return ['1', 'true', 'yes'].includes(value.trim().toLowerCase());
+    return false;
 }
 
-/* 回收评分等级与悬停提示：>=80 高，>=50 中，<50 低 */
-function npaScoreClass(score) {
-    if (score >= 80) return 'high';
-    if (score >= 50) return 'mid';
-    return 'low';
+/* 单步运行态归一化：字段与聊天中 applyPlanTask 合并后的结构保持一致 */
+function wbNormalizeNodeState(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const gate = wbPick(raw, 'gatePass', 'gate_pass');
+    return {
+        status: String(wbPick(raw, 'status') || ''),
+        tries: Number(wbPick(raw, 'tries')) || 0,
+        artifact: String(wbPick(raw, 'artifact', 'outputName', 'output_name') || ''),
+        gatePass: gate === undefined ? undefined : wbToBool(gate),
+        elapsedMs: Number(wbPick(raw, 'elapsedMs', 'elapsed_ms')) || 0,
+        toolCalls: Number(wbPick(raw, 'toolCalls', 'tool_calls')) || 0,
+        error: String(wbPick(raw, 'error', 'err') || ''),
+        section: String(wbPick(raw, 'section') || ''),
+        kind: String(wbPick(raw, 'kind') || ''),
+    };
 }
 
-function npaRecoveryTip(score) {
-    if (score >= 80) return '回收可能性：高';
-    if (score >= 50) return '回收可能性：中等';
-    return '回收可能性：较低';
+/* 单条执行记录归一化（后端返回字段宽松兼容 camelCase / snake_case） */
+function wbNormalizeRecord(raw, index) {
+    if (!raw || typeof raw !== 'object') return null;
+
+    const dag = wbParseJson(wbPick(raw, 'dag', 'DAG', 'planDag', 'plan_dag'));
+    const result = wbParseJson(wbPick(raw, 'result', 'planResult', 'plan_result')) || null;
+
+    // 节点运行态：兼容 {taskId: state} 对象，或随 tasks 数组直接返回
+    const statesRaw = wbParseJson(wbPick(raw, 'nodeStates', 'node_states', 'states'));
+    const nodeStates = {};
+    if (statesRaw && typeof statesRaw === 'object' && !Array.isArray(statesRaw)) {
+        Object.entries(statesRaw).forEach(([taskId, st]) => {
+            const normalized = wbNormalizeNodeState(st);
+            if (taskId && normalized) nodeStates[String(taskId)] = normalized;
+        });
+    }
+    const rawTasks = wbPick(raw, 'tasks');
+    if (Array.isArray(rawTasks)) {
+        rawTasks.forEach((task) => {
+            const taskId = String(wbPick(task, 'taskId', 'task_id', 'id') || '');
+            if (!taskId || nodeStates[taskId]) return;
+            const normalized = wbNormalizeNodeState(task);
+            if (normalized) nodeStates[taskId] = normalized;
+        });
+    }
+    // dag.tasks 自带 status（后端一次性聚合）时也合并进 nodeStates
+    if (dag && Array.isArray(dag.tasks)) {
+        dag.tasks.forEach((task) => {
+            if (!task || !task.status) return;
+            const taskId = String(task.id || '');
+            if (!taskId || nodeStates[taskId]) return;
+            const normalized = wbNormalizeNodeState(task);
+            if (normalized) nodeStates[taskId] = normalized;
+        });
+    }
+
+    const reportPath = String(wbPick(raw, 'reportPath', 'report_path')
+        || wbPick(result || {}, 'reportPath', 'report_path') || '').trim();
+    const reportName = String(wbPick(raw, 'reportName', 'report_name')
+        || wbPick(result || {}, 'reportName', 'report_name') || '').trim()
+        || (reportPath ? reportPath.split(/[\\/]/).pop() : '');
+
+    const statusRaw = String(wbPick(raw, 'status', 'planStatus', 'plan_status')
+        || wbPick(result || {}, 'status') || '').trim();
+
+    return {
+        key: String(wbPick(raw, 'turnId', 'turn_id', 'id') || index),
+        debtor: String(wbPick(raw, 'debtor', 'debtorName', 'debtor_name') || '—').trim() || '—',
+        loanAmount: wbPick(raw, 'loanAmount', 'loan_amount', 'totalAmount', 'total_amount'),
+        defaultAmount: wbPick(raw, 'defaultAmount', 'default_amount', 'overdueAmount', 'overdue_amount', 'debtAmount', 'debt_amount'),
+        createdAt: wbPick(raw, 'createdAt', 'created_at', 'createTime', 'create_time', 'createdDate', 'created_date'),
+        status: statusRaw,
+        archiveNo: String(wbPick(raw, 'archiveNo', 'archive_no') || '').trim(),
+        dag,
+        nodeStates,
+        result,
+        reportPath,
+        reportName,
+    };
 }
 
-function formatAmount(value) {
-    return Number(value || 0).toLocaleString('zh-CN');
+/* 金额展示：数字按千分位 + 元；后端若已返回带单位/格式化字符串则原样展示 */
+function wbFormatMoney(value) {
+    if (value === null || value === undefined || value === '') return '—';
+    if (typeof value === 'string') {
+        const text = value.trim();
+        if (!text) return '—';
+        if (!/^-?\d+(\.\d+)?$/.test(text)) return text;
+        value = Number(text);
+    }
+    const num = Number(value);
+    if (!Number.isFinite(num)) return '—';
+    return `${num.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} 元`;
+}
+
+/* 创建日期：兼容 unix 秒 / 毫秒 / ISO 字符串 */
+function wbParseDate(value) {
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value === 'number' || /^\d+$/.test(String(value).trim())) {
+        let n = Number(value);
+        if (n > 0 && n < 1e12) n *= 1000; // 秒 → 毫秒
+        const d = new Date(n);
+        return Number.isNaN(d.getTime()) ? null : d;
+    }
+    const d = new Date(String(value));
+    return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function wbFormatDate(value) {
+    const d = wbParseDate(value);
+    if (!d) return (value === null || value === undefined || value === '') ? '—' : String(value);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function wbFormatDateTime(value) {
+    const d = wbParseDate(value);
+    if (!d) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function wbStatusBadge(status) {
+    const key = String(status || '').trim().toLowerCase();
+    const entry = WB_STATUS[key];
+    if (entry) return entry;
+    if (!key) return { text: '—', cls: '' };
+    return { text: String(status), cls: '' };
+}
+
+/* 异常状态：状态列在圆点旁显示 i 提示（降级 / 失败 / 阻塞 / 跳过 / 取消等） */
+const WB_ABNORMAL_STATUS = new Set([
+    'degraded', 'failed', 'error', 'timeout', 'blocked', 'skipped', 'canceled', 'cancelled',
+]);
+
+function wbStatusDot(status) {
+    const badge = wbStatusBadge(status);
+    if (!badge.cls) return '';
+    return `<span class="wb-status-dot plan-dot ${badge.cls}" title="${escapeHtml(badge.text)}" aria-label="${escapeHtml(badge.text)}"></span>`;
+}
+
+function wbStatusInfo(rec) {
+    const key = String(rec?.status || '').trim().toLowerCase();
+    if (!WB_ABNORMAL_STATUS.has(key)) return null;
+
+    const badge = wbStatusBadge(rec.status);
+    const states = rec?.nodeStates && typeof rec.nodeStates === 'object' ? rec.nodeStates : {};
+    const tasks = Array.isArray(rec?.dag?.tasks) ? rec.dag.tasks : [];
+    const labelOf = (taskId) => {
+        const task = tasks.find(t => String(t?.id || '') === String(taskId));
+        return String(task?.label || task?.section || task?.title || taskId || '').trim() || '某一步骤';
+    };
+    const entries = Object.entries(states);
+    const degraded = entries.filter(([, st]) => String(st?.status || '').toLowerCase() === 'degraded');
+    const failed = entries.filter(([, st]) => ['failed', 'error', 'timeout', 'blocked'].includes(String(st?.status || '').toLowerCase()));
+
+    let detail = '';
+    if (key === 'degraded' || degraded.length) {
+        const names = degraded.slice(0, 3).map(([taskId]) => labelOf(taskId));
+        detail = names.length
+            ? `该次执行有 ${degraded.length} 个步骤降级（${names.join('、')}），部分内容可能为占位，需人工复核后交付。`
+            : '该次执行存在降级步骤：部分内容可能为占位，需人工复核后交付。';
+    } else if (failed.length) {
+        const [taskId, st] = failed[0];
+        detail = `${labelOf(taskId)} 执行异常${st?.error ? `：${st.error}` : ''}`;
+        if (failed.length > 1) detail += `；另有 ${failed.length - 1} 个步骤异常`;
+    } else {
+        switch (key) {
+            case 'failed':
+            case 'error': detail = '该次执行失败，报告可能未生成或不完整。'; break;
+            case 'timeout': detail = '该次执行超时，部分步骤可能未完成。'; break;
+            case 'blocked': detail = '该次执行存在被阻塞的步骤，后续步骤可能未执行。'; break;
+            case 'canceled':
+            case 'cancelled': detail = '该次执行已取消，部分步骤未执行。'; break;
+            case 'skipped': detail = '该次执行有步骤被跳过。'; break;
+            default: detail = '该次执行状态异常，请注意核查。';
+        }
+    }
+
+    return { cls: badge.cls, detail };
 }
 
 /* 宽松布尔转换：兼容 true/false、1/0、'1'/'true' 等后端常见取值 */
@@ -307,10 +417,15 @@ export const HomePage = {
     skills: null,             // 技能列表（null=尚未加载，由后端 GetSkills 填充；公司级，非按 agent）
     skillsError: '',          // 技能列表加载失败原因（同上）
     _skillsLoadPromise: null, // 进行中的技能列表加载 Promise（去重 + 供等待）
-    npaProjects: [],
-    pendingDeleteId: null,
-    currentHousehold: null,
-    currentFileText: '',
+    // 我的工作台：债务人不良资产尽职调查执行结果（来自后端数据库）
+    workbenchRecords: [],
+    workbenchLoading: false,
+    workbenchError: '',
+    _workbenchReqSeq: 0,
+    _wbSyncSeq: 0,
+    _wbSyncRetryTimer: null,
+    _dagRecord: null,
+    _wbReportSeq: 0,
     _layoutFullscreen: false, // 当前是否处于全屏沉浸页（系统设置）；用于只在真正切换时通知外部
 
     // 「输出」面板：每轮聊天的 token 用量（最新在前，最多保留 TOKEN_USAGE_MAX_ROWS 条）
@@ -339,23 +454,18 @@ export const HomePage = {
             logoutConfirm: comp.query('#homeLogoutConfirm'),
             btnCancelLogout: comp.query('#btnCancelLogout'),
             btnConfirmLogout: comp.query('#btnConfirmLogout'),
-            // 我的项目：新建项目弹窗
-            npaCreateModal: comp.query('#npaCreateModal'),
-            btnNpaCancel: comp.query('#btnNpaCancel'),
-            btnNpaConfirm: comp.query('#btnNpaConfirm'),
-            npaName: comp.query('#npaName'),
-            npaFile: comp.query('#npaFile'),
-            npaFormError: comp.query('#npaFormError'),
-            // 我的项目：删除确认弹窗
-            npaDeleteConfirm: comp.query('#npaDeleteConfirm'),
-            btnNpaDeleteCancel: comp.query('#btnNpaDeleteCancel'),
-            btnNpaDeleteConfirm: comp.query('#btnNpaDeleteConfirm'),
-            npaDeleteConfirmText: comp.query('#npaDeleteConfirmText'),
-            // 我的项目：户分析与格式文件弹窗
-            npaFileModal: comp.query('#npaFileModal'),
-            btnNpaFileClose: comp.query('#btnNpaFileClose'),
-            btnNpaFileDownload: comp.query('#btnNpaFileDownload'),
-            npaFileView: comp.query('#npaFileView'),
+            // 我的工作台：DAG 查看弹窗
+            wbDagModal: comp.query('#wbDagModal'),
+            wbDagTitle: comp.query('#wbDagTitle'),
+            wbDagBody: comp.query('#wbDagBody'),
+            btnWbDagClose: comp.query('#btnWbDagClose'),
+            // 我的工作台：报告查看弹窗
+            wbReportModal: comp.query('#wbReportModal'),
+            wbReportName: comp.query('#wbReportName'),
+            wbReportMeta: comp.query('#wbReportMeta'),
+            wbReportPre: comp.query('#wbReportPre'),
+            wbReportHint: comp.query('#wbReportHint'),
+            btnWbReportClose: comp.query('#btnWbReportClose'),
             // 用户菜单（点击登录名弹出）
             homeUserInfo: comp.query('#homeUserInfo'),
             userMenu: comp.query('#userMenu'),
@@ -424,38 +534,26 @@ export const HomePage = {
             const startupFileBtn = e.target.closest('[data-startup-file]');
             if (startupFileBtn) { this.openStartupFile(startupFileBtn.dataset.startupFile); return; }
 
-            if (e.target.closest('#btnNpaAdd')) { this.openNpaCreate(); return; }
-            const expandBtn = e.target.closest('[data-npa-expand]');
-            if (expandBtn) { this.toggleNpaExpand(expandBtn.dataset.npaExpand); return; }
-            const fileBtn = e.target.closest('[data-npa-household]');
-            if (fileBtn) { this.openNpaHouseholdFile(fileBtn.dataset.npaHousehold); return; }
+            if (e.target.closest('#btnWorkbenchRefresh')) { this._refreshWorkbench(); return; }
+            const dagBtn = e.target.closest('[data-wb-dag]');
+            if (dagBtn) { e.preventDefault(); this.openWorkbenchDag(Number(dagBtn.dataset.wbDag)); return; }
+            const reportBtn = e.target.closest('[data-wb-report]');
+            if (reportBtn) { e.preventDefault(); this.openWorkbenchReport(Number(reportBtn.dataset.wbReport)); return; }
             const skillFilterBtn = e.target.closest('[data-skills-filter]');
             if (skillFilterBtn) { this.setSkillsFilter(skillFilterBtn.dataset.skillsFilter); return; }
-            const delBtn = e.target.closest('[data-npa-delete]');
-            if (delBtn) { this.openNpaDelete(delBtn.dataset.npaDelete); return; }
         });
         // 系统设置：Skills 搜索框输入过滤
         this.els.contentView.addEventListener('input', (e) => {
             if (e.target.id === 'skillsSearch') this._applySkillFilters();
         });
-        this.els.btnNpaCancel.addEventListener('click', () => this.closeNpaCreate());
-        this.els.btnNpaConfirm.addEventListener('click', () => this.submitNpaCreate());
-        this.els.npaCreateModal.addEventListener('click', (e) => {
-            if (e.target === this.els.npaCreateModal) this.closeNpaCreate();
+        // 我的工作台：DAG / 报告查看弹窗
+        this.els.btnWbDagClose.addEventListener('click', () => this.closeWorkbenchDag());
+        this.els.wbDagModal.addEventListener('click', (e) => {
+            if (e.target === this.els.wbDagModal) this.closeWorkbenchDag();
         });
-
-        // 我的项目：删除确认弹窗
-        this.els.btnNpaDeleteCancel.addEventListener('click', () => this.closeNpaDelete());
-        this.els.btnNpaDeleteConfirm.addEventListener('click', () => this.confirmNpaDelete());
-        this.els.npaDeleteConfirm.addEventListener('click', (e) => {
-            if (e.target === this.els.npaDeleteConfirm) this.closeNpaDelete();
-        });
-
-        // 我的项目：户分析与格式文件弹窗
-        this.els.btnNpaFileClose.addEventListener('click', () => this.closeNpaHouseholdFile());
-        this.els.btnNpaFileDownload.addEventListener('click', () => this.downloadNpaHouseholdFile());
-        this.els.npaFileModal.addEventListener('click', (e) => {
-            if (e.target === this.els.npaFileModal) this.closeNpaHouseholdFile();
+        this.els.btnWbReportClose.addEventListener('click', () => this.closeWorkbenchReport());
+        this.els.wbReportModal.addEventListener('click', (e) => {
+            if (e.target === this.els.wbReportModal) this.closeWorkbenchReport();
         });
 
         // 用户菜单：点击登录名弹出 系统设置 / 修改密码 / 修改个人信息
@@ -502,14 +600,18 @@ export const HomePage = {
         this._onTurnTiming = (e) => this.attachTurnTiming(e.detail);
         window.addEventListener('cclaw:turn-timing', this._onTurnTiming);
 
+        // 聊天端报告生成后自动加入工作台列表（已存在则忽略）
+        this._onPlanResult = (e) => this._addWorkbenchRecordFromPlanResult(e.detail);
+        window.addEventListener('cclaw:plan-result', this._onPlanResult);
+
         // 默认展示首个菜单（我的工作台）
         this.selectMenu(DEFAULT_MENU);
     },
 
     show() {
         this.closeLogoutConfirm();
-        this.closeNpaDelete();
-        this.closeNpaHouseholdFile();
+        this.closeWorkbenchDag();
+        this.closeWorkbenchReport();
         this.closeUserMenu();
         this.closeChangePwdModal();
         this.closeEditProfileModal();
@@ -566,9 +668,13 @@ export const HomePage = {
             // 技能列表来自后端 GetSkills（agent 详情页工作空间页签使用），异步加载一次并缓存
             this._loadSettingsSkills();
         } else {
-            // 我的项目:上下分栏(上 70% / 下 30%),两框各自滚动
+            // 我的工作台:上下分栏(上 70% / 下 30%),两框各自滚动；
+            // 每次进入都从后端刷新执行结果（数据库为准）
             this.els.contentView.classList.add('content-view--split');
+            this.workbenchLoading = true;
+            this.workbenchError = '';
             this.els.contentView.innerHTML = this.renderNpa();
+            this._refreshWorkbench({ skipRender: true });
         }
     },
 
@@ -1315,137 +1421,181 @@ export const HomePage = {
         };
     },
 
-    /* ========== 我的项目（NPA）内容 ========== */
-    _loadNpa() {
-        this.npaProjects = npaStore.load(this.username);
+    /* ========== 我的工作台（NPA）：执行结果列表（数据来自后端数据库） ========== */
+
+    /** 把执行记录渲染进内容区（只重建工作台主区域，不丢失「输出」面板状态） */
+    _renderWorkbenchIntoView() {
+        if (this.currentMenu !== DEFAULT_MENU || !this.els.contentView) return;
+        this.els.contentView.innerHTML = this.renderNpa();
+    },
+
+    /**
+     * 聊天端报告生成后（cclaw:plan-result），自动把本次执行加入工作台列表：
+     * - 已存在同 turnId / 同 reportPath 的记录则忽略；
+     * - 否则从后端拉取权威记录（金额/DAG/节点态以 /api/plan/results 为准）并插入到列表顶部；
+     * - 后端事务尚未可见时短暂重试，避免漏加。
+     * @param {{turnId?: string, convId?: string, result?: object}} detail
+     */
+    _addWorkbenchRecordFromPlanResult(detail) {
+        const result = detail?.result && typeof detail.result === 'object' ? detail.result : null;
+        if (!result) return;
+
+        const reportPath = String(result.reportPath || '').trim();
+        const reportName = String(result.reportName || '').trim();
+        if (!reportPath && !reportName) return; // 报告未生成（失败/取消），不进工作台
+
+        const turnId = normalizeSessionId(detail?.turnId);
+        const hasRecord = () => (this.workbenchRecords || []).some((rec) => {
+            if (!rec) return false;
+            if (turnId && normalizeSessionId(rec.key) === turnId) return true;
+            return Boolean(reportPath && rec.reportPath === reportPath);
+        });
+        if (hasRecord()) return; // 已存在：忽略
+
+        const token = State.user?.token;
+        if (!token) return;
+
+        const seq = (this._wbSyncSeq = (this._wbSyncSeq || 0) + 1);
+        const attempt = (retriesLeft) => {
+            Promise.resolve()
+                .then(() => API.getPlanResults(token))
+                .then((items) => {
+                    if (seq !== this._wbSyncSeq) return; // 已登出/切用户/新事件覆盖
+                    if (hasRecord()) return;
+                    const records = (Array.isArray(items) ? items : [])
+                        .map((raw, index) => wbNormalizeRecord(raw, index))
+                        .filter(Boolean);
+                    const hit = records.find((rec) => {
+                        if (turnId && normalizeSessionId(rec.key) === turnId) return true;
+                        return Boolean(reportPath && rec.reportPath === reportPath);
+                    });
+                    if (!hit) {
+                        if (retriesLeft > 0) {
+                            this._wbSyncRetryTimer = setTimeout(() => attempt(retriesLeft - 1), 800);
+                        }
+                        return;
+                    }
+                    this.workbenchRecords = [hit, ...(this.workbenchRecords || [])];
+                    this.workbenchLoading = false;
+                    this.workbenchError = '';
+                    this._renderWorkbenchIntoView();
+                })
+                .catch(() => { /* 自动更新是旁路：失败不影响聊天，用户可点刷新 */ });
+        };
+        attempt(3);
+    },
+
+    /** 从后端拉取执行记录（每次进入工作台 / 点击刷新） */
+    _refreshWorkbench(options = {}) {
+        const token = State.user?.token;
+        if (!token) {
+            this.workbenchLoading = false;
+            this.workbenchRecords = [];
+            this._renderWorkbenchIntoView();
+            return;
+        }
+        const seq = (this._workbenchReqSeq = (this._workbenchReqSeq || 0) + 1);
+        this.workbenchLoading = true;
+        this.workbenchError = '';
+        if (!options.skipRender) this._renderWorkbenchIntoView();
+
+        Promise.resolve()
+            .then(() => API.getPlanResults(State.user?.token))
+            .then((items) => {
+                if (seq !== this._workbenchReqSeq) return; // 过期响应：用户已切菜单/刷新/登出
+                this.workbenchRecords = (Array.isArray(items) ? items : [])
+                    .map((raw, index) => wbNormalizeRecord(raw, index))
+                    .filter(Boolean);
+                this.workbenchLoading = false;
+                this.workbenchError = '';
+                this._renderWorkbenchIntoView();
+            })
+            .catch((error) => {
+                if (seq !== this._workbenchReqSeq) return;
+                this.workbenchLoading = false;
+                this.workbenchRecords = [];
+                this.workbenchError = error?.message || '加载执行结果失败';
+                this._renderWorkbenchIntoView();
+            });
     },
 
     renderNpa() {
-        this._loadNpa();
-        const projects = this.npaProjects;
+        const records = Array.isArray(this.workbenchRecords) ? this.workbenchRecords : [];
+        const loading = Boolean(this.workbenchLoading);
+        const error = String(this.workbenchError || '');
 
-        const totalAmount = projects.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
-        const totalDefault = projects.reduce((s, p) => s + Number(p.defaultCount || 0), 0);
-        const avgProgress = projects.length
-            ? Math.round(projects.reduce((s, p) => s + Number(p.progress || 0), 0) / projects.length)
-            : 0;
+        const rowsHtml = (() => {
+            if (loading && !records.length) {
+                return `<tr><td colspan="7" class="wb-empty">正在加载执行结果…</td></tr>`;
+            }
+            if (error) {
+                return `<tr><td colspan="7" class="wb-empty wb-error">加载执行结果失败：${escapeHtml(error)}</td></tr>`;
+            }
+            if (!records.length) {
+                return `<tr><td colspan="7" class="wb-empty">暂无执行记录</td></tr>`;
+            }
 
-        const stats = [
-            { label: '处置项目', value: projects.length, icon: '🏦', delta: '', up: true },
-            { label: '资产总额（万元）', value: formatAmount(totalAmount), icon: '💰', delta: '', up: true },
-            { label: '违约户数', value: formatAmount(totalDefault), icon: '📑', delta: '', up: true },
-            { label: '平均分析进度', value: avgProgress + '%', icon: '📈', delta: '', up: true },
-        ];
-        const statsHtml = stats.map(s => `
-            <div class="stat-card">
-                <div class="stat-icon">${s.icon}</div>
-                <div class="stat-info">
-                    <div class="stat-value">${s.value}</div>
-                    <div class="stat-label">${s.label}</div>
-                </div>
-                <div class="stat-delta ${s.up ? 'up' : 'down'}">${s.delta}</div>
-            </div>
-        `).join('');
+            return records.map((rec, idx) => {
+                const badge = wbStatusBadge(rec.status);
+                const dotHtml = wbStatusDot(rec.status);
+                const statusInfo = wbStatusInfo(rec);
+                const statusCell = dotHtml
+                    ? `<span class="wb-status-cell">${dotHtml}${statusInfo ? `<span class="wb-status-info${statusInfo.cls ? ` ${statusInfo.cls}` : ''}" title="${escapeHtml(statusInfo.detail)}" aria-label="${escapeHtml(statusInfo.detail)}">i</span>` : ''}</span>`
+                    : (rec.status ? `<span class="wb-muted">${escapeHtml(badge.text || rec.status)}</span>` : '<span class="wb-muted">—</span>');
+                const hasDag = Boolean(rec.dag && Array.isArray(rec.dag.tasks) && rec.dag.tasks.length);
+                const dateText = wbFormatDate(rec.createdAt);
+                const dateTitle = wbFormatDateTime(rec.createdAt);
 
-        const rowsHtml = projects.length
-            ? projects.map(p => {
-                const statusClass = npaStatusClass(p.progress);
-                const statusText = npaStatusText(p.progress);
-                const households = npaHouseholds(p);
-                const subRowsHtml = households.map((h, idx) => `
-                    <tr>
-                        <td class="npa-sub-name">${h.name}</td>
-                        <td class="npa-num">${formatAmount(h.assetAmount)}</td>
-                        <td class="npa-amount">${formatAmount(h.defaultAmount)}</td>
-                        <td class="npa-date">${h.firstDefaultDate}</td>
-                        <td class="npa-score-cell">
-                            <span class="npa-score ${npaScoreClass(h.recoveryScore)}" data-tip="${npaRecoveryTip(h.recoveryScore)}（评分 ${h.recoveryScore}）">${h.recoveryScore}</span>
-                        </td>
-                        <td class="npa-file-cell">
-                            <button type="button" class="btn-npa-file" data-npa-household="${p.id}::${idx}" title="查看分析及格式文件">📄 查看</button>
-                        </td>
-                    </tr>
-                `).join('');
-                return `
-                    <tr>
-                        <td class="npa-expand-cell">
-                            <button type="button" class="btn-npa-expand" data-npa-expand="${p.id}" title="展开户明细">▶</button>
-                        </td>
-                        <td class="npa-name">${p.name}</td>
-                        <td class="npa-num">${formatAmount(p.defaultCount)}</td>
-                        <td class="npa-amount">${formatAmount(p.totalAmount)}</td>
-                        <td class="npa-recovered">${formatAmount(p.recoveredAmount)}</td>
-                        <td class="npa-date">${p.createdDate}</td>
-                        <td>
-                            <div class="npa-progress">
-                                <div class="npa-progress-track">
-                                    <div class="npa-progress-fill ${npaProgressClass(p.progress)}" style="width:${Math.min(100, Math.max(0, Number(p.progress) || 0))}%"></div>
-                                </div>
-                                <span class="npa-progress-text">${p.progress}%</span>
-                            </div>
-                        </td>
-                        <td><span class="status-badge ${statusClass}">${statusText}</span></td>
-                        <td class="npa-ops">
-                            <button type="button" class="btn-npa-delete" data-npa-delete="${p.id}" title="删除项目">🗑</button>
-                        </td>
-                    </tr>
-                    <tr class="npa-detail-row" data-npa-detail="${p.id}" hidden>
-                        <td colspan="9" class="npa-detail-cell">
-                            <div class="npa-detail-wrap">
-                                <div class="npa-detail-title">户明细（${households.length} 户）</div>
-                                <table class="npa-sub-table">
-                                    <thead>
-                                        <tr>
-                                            <th>户名称</th>
-                                            <th>资产总额（万元）</th>
-                                            <th>违约金额（万元）</th>
-                                            <th>首次违约时间</th>
-                                            <th>回收评分</th>
-                                            <th>格式文件</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        ${subRowsHtml}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </td>
-                    </tr>
-                `;
-            }).join('')
-            : `<tr><td colspan="9" class="npa-empty">暂无项目，点击右上角「新建项目」创建</td></tr>`;
+                const dagCell = hasDag
+                    ? `<a href="#" class="plan-link wb-link" data-wb-dag="${idx}" title="查看执行 DAG（依赖图）">DAG</a>`
+                    : '<span class="wb-muted">—</span>';
+
+                const reportLabel = String(rec.reportName || '').trim()
+                    || (rec.reportPath ? String(rec.reportPath).split(/[\\/]/).pop() : '') || '报告文件';
+                let reportCell = '<span class="wb-muted">—</span>';
+                if (rec.reportPath) {
+                    reportCell = `<a href="#" class="plan-link wb-report-link" data-wb-report="${idx}" title="${escapeHtml(`查看报告：${reportLabel}`)}">${escapeHtml(reportLabel)}</a>`;
+                } else if (rec.reportName) {
+                    reportCell = `<span class="wb-report-name" title="${escapeHtml(rec.reportName)}">${escapeHtml(rec.reportName)}</span>`;
+                }
+
+                return `<tr>
+                    <td class="wb-debtor">${escapeHtml(rec.debtor || '—')}</td>
+                    <td class="wb-money">${escapeHtml(wbFormatMoney(rec.loanAmount))}</td>
+                    <td class="wb-money">${escapeHtml(wbFormatMoney(rec.defaultAmount))}</td>
+                    <td class="wb-date" title="${escapeHtml(dateTitle)}">${escapeHtml(dateText)}</td>
+                    <td>${statusCell}</td>
+                    <td class="wb-action-cell">${dagCell}</td>
+                    <td class="wb-action-cell">${reportCell}</td>
+                </tr>`;
+            }).join('');
+        })();
 
         return `
             <div class="npa-split">
             <div class="npa-pane npa-pane-top">
-            <div class="stat-grid">
-                ${statsHtml}
-            </div>
-
             <div class="content-toolbar">
                 <div class="content-title-block">
                     <h2>我的工作台</h2>
-                    <p>以项目维度管理资产项目，跟踪违约户数、资产规模与分析进度。</p>
+                    <p>每次债务人不良资产尽职调查的执行结果（DAG 与报告可点击查看）。</p>
                 </div>
                 <div class="toolbar-actions">
-                    <span class="toolbar-count">共 ${projects.length} 个项目</span>
-                    <button type="button" class="btn-primary-add" id="btnNpaAdd">＋ 新建项目</button>
+                    <span class="toolbar-count">共 ${records.length} 条</span>
+                    <button type="button" class="btn-npa-file" id="btnWorkbenchRefresh" title="从后端刷新执行结果">↻ 刷新</button>
                 </div>
             </div>
 
             <div class="table-wrap">
-                <table class="data-table npa-table">
+                <table class="data-table npa-table workbench-table">
                     <thead>
                         <tr>
-                            <th class="npa-expand-th"></th>
-                            <th>项目名称</th>
-                            <th>违约户数</th>
-                            <th>资产总额（万元）</th>
-                            <th>已处置金额（万元）</th>
+                            <th>债务人</th>
+                            <th>贷款总额</th>
+                            <th>违约金额</th>
                             <th>创建日期</th>
-                            <th>分析进度</th>
                             <th>状态</th>
-                            <th>操作</th>
+                            <th>DAG</th>
+                            <th>报告</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -1469,6 +1619,116 @@ export const HomePage = {
             </section>
             </div>
         `;
+    },
+
+    /* ---------- DAG 查看弹窗：复用聊天页同一套计划卡片 / DAG 渲染 ---------- */
+
+    openWorkbenchDag(index) {
+        const rec = (this.workbenchRecords || [])[Number(index)];
+        if (!rec) return;
+        this._dagRecord = rec;
+        this.els.wbDagTitle.textContent = `执行 DAG${rec.debtor && rec.debtor !== '—' ? ` · ${rec.debtor}` : ''}`;
+        this.els.wbDagModal.classList.add('show');
+        this._renderWorkbenchDag('graph');
+    },
+
+    _renderWorkbenchDag(view = 'graph') {
+        const rec = this._dagRecord;
+        const body = this.els.wbDagBody;
+        if (!rec || !body) return;
+
+        const dag = rec.dag;
+        if (!dag || !Array.isArray(dag.tasks) || !dag.tasks.length) {
+            body.innerHTML = '<div class="wb-empty">该记录没有可展示的 DAG 信息。</div>';
+            return;
+        }
+
+        // 与聊天计划卡片同构：dag + nodeStates + progress
+        const plan = { dag, nodeStates: rec.nodeStates || {} };
+        const total = Number(dag.taskCount) || dag.tasks.length;
+        if (total > 0) {
+            const done = Object.values(plan.nodeStates)
+                .filter((st) => st && WB_TERMINAL_STATUS.has(String(st.status || '').toLowerCase()))
+                .length;
+            plan.progress = { done, total };
+        }
+
+        const card = ChatPage.buildPlanCardElement(plan, { view });
+        if (!card) {
+            body.innerHTML = '<div class="wb-empty">该记录没有可展示的 DAG 信息。</div>';
+            return;
+        }
+        body.innerHTML = '';
+        body.appendChild(card);
+        card.querySelectorAll('.plan-link').forEach(btn => {
+            btn.addEventListener('click', (event) => {
+                event.preventDefault();
+                this._renderWorkbenchDag(btn.dataset.planView || 'list');
+            });
+        });
+    },
+
+    closeWorkbenchDag() {
+        this._dagRecord = null;
+        this.els.wbDagModal?.classList.remove('show');
+        if (this.els.wbDagBody) this.els.wbDagBody.innerHTML = '';
+    },
+
+    /* ---------- 报告查看弹窗：与聊天 UI「查看报告」同一套分片读取与展示 ---------- */
+
+    _WB_REPORT_CHUNK_BYTES: 64 * 1024,
+
+    async openWorkbenchReport(index) {
+        const rec = (this.workbenchRecords || [])[Number(index)];
+        const reportPath = String(rec?.reportPath || '').trim();
+        if (!reportPath) return;
+
+        const nameEl = this.els.wbReportName;
+        const metaEl = this.els.wbReportMeta;
+        const preEl = this.els.wbReportPre;
+        const hintEl = this.els.wbReportHint;
+
+        nameEl.textContent = String(rec.reportName || '').trim() || reportPath.split(/[\\/]/).pop() || '';
+        metaEl.textContent = '';
+        preEl.textContent = '正在读取报告…';
+        hintEl.textContent = '';
+        this.els.wbReportModal.classList.add('show');
+
+        // 每次打开递增序号：关闭弹窗/重新打开/切换其它报告后，旧的分片循环自动作废
+        const seq = (this._wbReportSeq = (this._wbReportSeq || 0) + 1);
+        const stale = () => seq !== this._wbReportSeq;
+
+        let offset = 0;
+        let text = '';
+        try {
+            while (true) {
+                const data = (await API.getReportFile(reportPath,
+                    { offset, limit: this._WB_REPORT_CHUNK_BYTES }, State.user?.token)) || {};
+                if (stale()) return;
+
+                text += String(data.content ?? '');
+                const size = Number(data.size) || 0;
+                const next = Number(data.next ?? size) || 0;
+                preEl.textContent = text || (next >= size ? '（报告内容为空）' : preEl.textContent);
+                if (size > 0) metaEl.textContent = ChatPage._formatBytes(size);
+
+                if (next >= size || !data.content) break;
+
+                offset = next;
+                hintEl.textContent = `正在加载报告… ${ChatPage._formatBytes(offset)} / ${ChatPage._formatBytes(size)}`;
+            }
+            hintEl.textContent = '';
+        } catch (error) {
+            if (stale()) return;
+            // 已加载的部分保留，只提示失败原因（不暴露报告存放路径）
+            preEl.textContent = text;
+            hintEl.textContent = `暂时无法查看报告：${error?.message || '读取失败'}`;
+        }
+    },
+
+    closeWorkbenchReport() {
+        this._wbReportSeq = (this._wbReportSeq || 0) + 1; // 让进行中的分片循环失效
+        this.els.wbReportModal?.classList.remove('show');
     },
 
     /* ========== 「输出」面板：每轮聊天的 token 用量 ========== */
@@ -1644,183 +1904,6 @@ export const HomePage = {
         if (hint) hint.textContent = `最近 ${this.tokenUsageRows.length} 次对话 · 输入=Prompt，输出=Completion，命中率=缓存/输入 · 费用=按单价估算`;
     },
 
-    openNpaCreate() {
-        this.els.npaName.value = '';
-        this.els.npaFile.value = '';
-        this.hideNpaFormError();
-        this.els.npaCreateModal.classList.add('show');
-        this.els.npaName.focus();
-    },
-
-    closeNpaCreate() {
-        this.els.npaCreateModal.classList.remove('show');
-    },
-
-    async submitNpaCreate() {
-        const name = this.els.npaName.value.trim();
-        const file = this.els.npaFile.files?.[0] || null;
-
-        if (!name) { this.showNpaFormError('请填写项目名称'); return; }
-
-        // 由项目文件自动分析资产总额与分析进度（预留后端分析接入位置）
-        const analyzed = await this._analyzeNpaFile(file);
-
-        this.npaProjects.unshift({
-            id: genId(),
-            name,
-            defaultCount: analyzed.defaultCount,
-            totalAmount: analyzed.totalAmount,
-            recoveredAmount: analyzed.recoveredAmount,
-            progress: analyzed.progress,
-            createdDate: new Date().toISOString().slice(0, 10), // 提交时即为当前日期
-        });
-        npaStore.save(this.username, this.npaProjects);
-        this.closeNpaCreate();
-        this.selectMenu('npa');
-    },
-
-    /**
-     * 分析项目文件，提取资产指标。
-     * 当前为前端轻量解析（支持 JSON：defaultCount/totalAmount/recoveredAmount/progress），
-     * 无法解析时按 0 处理；后续可替换为上传到后端由真实算法分析。
-     * @param {File|null} file
-     * @returns {Promise<{defaultCount:number,totalAmount:number,recoveredAmount:number,progress:number}>}
-     */
-    async _analyzeNpaFile(file) {
-        const stats = { defaultCount: 0, totalAmount: 0, recoveredAmount: 0, progress: 0 };
-        if (!file) return stats;
-        try {
-            const text = await file.text();
-            const data = JSON.parse(text);
-            const num = (v) => Number(v);
-            if (Number.isFinite(num(data.defaultCount)) && num(data.defaultCount) >= 0) stats.defaultCount = num(data.defaultCount);
-            if (Number.isFinite(num(data.totalAmount)) && num(data.totalAmount) >= 0) stats.totalAmount = num(data.totalAmount);
-            if (Number.isFinite(num(data.recoveredAmount)) && num(data.recoveredAmount) >= 0) stats.recoveredAmount = num(data.recoveredAmount);
-            if (Number.isFinite(num(data.progress))) stats.progress = Math.min(100, Math.max(0, num(data.progress)));
-        } catch {
-            // 文件无法解析：保留 0，交由后续系统分析
-        }
-        return stats;
-    },
-
-    /* 展开/收起项目户明细 */
-    toggleNpaExpand(id) {
-        const detailRow = this.els.contentView.querySelector(`.npa-detail-row[data-npa-detail="${id}"]`);
-        if (!detailRow) return;
-        const btn = this.els.contentView.querySelector(`.btn-npa-expand[data-npa-expand="${id}"]`);
-        const isHidden = detailRow.hidden;
-        detailRow.hidden = !isHidden;
-        if (btn) {
-            btn.textContent = isHidden ? '▼' : '▶';
-            btn.classList.toggle('expanded', isHidden);
-        }
-    },
-
-    /* 打开户格式文件弹窗：展示分析与整理好的格式文件 */
-    openNpaHouseholdFile(ref) {
-        const [projectId, idx] = String(ref || '').split('::');
-        const project = this.npaProjects.find(p => p.id === projectId);
-        if (!project) return;
-        const households = npaHouseholds(project);
-        const h = households[Number(idx)];
-        if (!h) return;
-        this.currentHousehold = { project, household: h };
-        this.currentFileText = this._buildHouseholdFileText(project, h);
-
-        this.els.npaFileView.innerHTML = `
-            <div class="npa-file-analysis">
-                <div class="npa-file-label">分析</div>
-                <p>该户「${h.name}」资产总额 ${formatAmount(Number(h.assetAmount) || 0)} 万元，其中违约金额 ${formatAmount(Number(h.defaultAmount) || 0)} 万元，违约率约 ${this._householdDefaultRate(h)}%，首次违约时间为 ${h.firstDefaultDate}，当前风险等级为「${this._householdRiskLevel(h)}」。</p>
-            </div>
-            <div class="npa-file-block">
-                <div class="npa-file-label">格式文件</div>
-                <pre class="npa-file-pre">${this.currentFileText}</pre>
-            </div>
-        `;
-        this.els.npaFileModal.classList.add('show');
-    },
-
-    closeNpaHouseholdFile() {
-        this.els.npaFileModal.classList.remove('show');
-        this.currentHousehold = null;
-        this.currentFileText = '';
-    },
-
-    downloadNpaHouseholdFile() {
-        if (!this.currentHousehold || !this.currentFileText) return;
-        const name = this.currentHousehold.household.name || '户信息档案';
-        const blob = new Blob([this.currentFileText], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${name}.txt`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-    },
-
-    /* 户违约率（%） */
-    _householdDefaultRate(h) {
-        const asset = Number(h.assetAmount) || 0;
-        const def = Number(h.defaultAmount) || 0;
-        return asset > 0 ? Math.round(def / asset * 100) : 0;
-    },
-
-    /* 户风险等级 */
-    _householdRiskLevel(h) {
-        const rate = this._householdDefaultRate(h);
-        return rate >= 80 ? '高' : rate >= 50 ? '中' : '低';
-    },
-
-    /* 生成整理好的格式文件内容 */
-    _buildHouseholdFileText(project, h) {
-        return [
-            '【户信息档案】',
-            '==============================',
-            `户名称      ：${h.name}`,
-            `所属项目    ：${project.name}`,
-            `资产总额    ：${formatAmount(Number(h.assetAmount) || 0)} 万元`,
-            `违约金额    ：${formatAmount(Number(h.defaultAmount) || 0)} 万元`,
-            `违约率      ：${this._householdDefaultRate(h)}%`,
-            `首次违约时间：${h.firstDefaultDate}`,
-            `风险等级    ：${this._householdRiskLevel(h)}`,
-            `状态        ：违约`,
-        ].join('\n');
-    },
-
-    /* 打开删除确认弹窗（风格与退出确认一致） */
-    openNpaDelete(id) {
-        const project = this.npaProjects.find(p => p.id === id);
-        if (!project) return;
-        this.pendingDeleteId = id;
-        this.els.npaDeleteConfirmText.textContent = `确定删除项目「${project.name}」吗？删除后不可恢复。`;
-        this.els.npaDeleteConfirm.classList.add('show');
-    },
-
-    closeNpaDelete() {
-        this.pendingDeleteId = null;
-        this.els.npaDeleteConfirm.classList.remove('show');
-    },
-
-    confirmNpaDelete() {
-        if (!this.pendingDeleteId) return;
-        this.npaProjects = this.npaProjects.filter(p => p.id !== this.pendingDeleteId);
-        npaStore.save(this.username, this.npaProjects);
-        this.closeNpaDelete();
-        this.selectMenu('npa');
-    },
-
-    showNpaFormError(msg) {
-        this.els.npaFormError.textContent = msg;
-        this.els.npaFormError.style.display = 'block';
-    },
-
-    hideNpaFormError() {
-        this.els.npaFormError.textContent = '';
-        this.els.npaFormError.style.display = 'none';
-    },
-
     /* ========== 用户信息 / 侧边栏 ========== */
     updateUserInfo(username, displayName) {
         this.username = username || '';
@@ -1934,15 +2017,20 @@ export const HomePage = {
 
     reset() {
         this.closeLogoutConfirm();
-        this.closeNpaDelete();
-        this.closeNpaHouseholdFile();
+        this.closeWorkbenchDag();
+        this.closeWorkbenchReport();
         this.closeUserMenu();
         this.closeChangePwdModal();
         this.closeEditProfileModal();
-        this.npaProjects = [];
-        this.pendingDeleteId = null;
-        this.currentHousehold = null;
-        this.currentFileText = '';
+        this.workbenchRecords = [];
+        this.workbenchLoading = false;
+        this.workbenchError = '';
+        this._workbenchReqSeq = (this._workbenchReqSeq || 0) + 1; // 丢弃进行中的旧请求（避免跨用户残留）
+        this._wbSyncSeq = (this._wbSyncSeq || 0) + 1; // 丢弃进行中的自动同步（避免跨用户残留）
+        if (this._wbSyncRetryTimer) {
+            clearTimeout(this._wbSyncRetryTimer);
+            this._wbSyncRetryTimer = null;
+        }
         // 清空智能体缓存：切换登录用户后按新用户重新拉取（避免跨用户数据残留）
         this.agents = null;
         this.agentsLoading = false;

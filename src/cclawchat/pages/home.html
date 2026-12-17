@@ -68,48 +68,28 @@
         </div>
     </div>
 
-    <!-- 我的项目：删除确认弹窗（风格与退出确认一致） -->
-    <div id="npaDeleteConfirm" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="npaDeleteConfirmTitle">
-        <div class="modal-box">
-            <div class="modal-title" id="npaDeleteConfirmTitle">确认删除项目？</div>
-            <div class="modal-text" id="npaDeleteConfirmText"></div>
+    <!-- 我的工作台：DAG 查看弹窗（内容与聊天 UI 的计划卡片 / DAG 依赖图一致） -->
+    <div id="wbDagModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="wbDagTitle">
+        <div class="modal-box modal-box-dag">
+            <div class="modal-title" id="wbDagTitle">执行 DAG</div>
+            <div class="dag-modal__body" id="wbDagBody"></div>
             <div class="modal-actions">
-                <button type="button" id="btnNpaDeleteCancel" class="btn-modal-cancel">取消</button>
-                <button type="button" id="btnNpaDeleteConfirm" class="btn-modal-confirm">确认删除</button>
+                <button type="button" id="btnWbDagClose" class="btn-modal-confirm">关闭</button>
             </div>
         </div>
     </div>
 
-    <!-- 我的项目：新建项目弹窗 -->
-    <div id="npaCreateModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="npaCreateModalTitle">
-        <div class="modal-box modal-box-form">
-            <div class="modal-title" id="npaCreateModalTitle">新建项目</div>
-            <div class="npa-form">
-                <div class="npa-form-row">
-                    <label class="npa-form-label" for="npaName">项目名称</label>
-                    <input type="text" id="npaName" class="setting-input npa-form-input" placeholder="如：某地产集团不良资产包" maxlength="50" />
-                </div>
-                <div class="npa-form-row">
-                    <label class="npa-form-label" for="npaFile">项目文件</label>
-                    <input type="file" id="npaFile" class="npa-file-input" accept=".json,.csv,.txt" />
-                </div>
-                <div class="npa-form-error" id="npaFormError"></div>
+    <!-- 我的工作台：报告查看弹窗（内容与聊天 UI「查看报告」一致） -->
+    <div id="wbReportModal" class="modal-overlay report-modal" role="dialog" aria-modal="true" aria-labelledby="wbReportName">
+        <div class="modal-box modal-box-report">
+            <div class="modal-title report-modal__name" id="wbReportName"></div>
+            <div class="report-modal__meta" id="wbReportMeta"></div>
+            <div class="report-modal__body">
+                <pre class="report-modal__pre" id="wbReportPre"></pre>
+                <div class="report-modal__hint" id="wbReportHint"></div>
             </div>
             <div class="modal-actions">
-                <button type="button" id="btnNpaCancel" class="btn-modal-cancel">取消</button>
-                <button type="button" id="btnNpaConfirm" class="btn-modal-confirm">创建项目</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- 我的项目：户分析与格式文件弹窗 -->
-    <div id="npaFileModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="npaFileModalTitle">
-        <div class="modal-box modal-box-file">
-            <div class="modal-title" id="npaFileModalTitle">户分析与格式文件</div>
-            <div class="npa-file-view" id="npaFileView"></div>
-            <div class="modal-actions">
-                <button type="button" id="btnNpaFileDownload" class="btn-modal-cancel">⬇ 下载格式文件</button>
-                <button type="button" id="btnNpaFileClose" class="btn-modal-confirm">关闭</button>
+                <button type="button" class="btn-modal-confirm" id="btnWbReportClose">关闭</button>
             </div>
         </div>
     </div>

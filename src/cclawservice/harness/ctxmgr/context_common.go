@@ -145,7 +145,13 @@ const (
 	SessionNameMaxLen    = 64             // 会话名称长度上限(对齐 t_session.session_name VARCHAR(64))。
 	SessionDefaultName   = "NewSession"   // 无可用标题时的会话名称(首条消息为空时兜底)。
 
-	TurnToolRespToDBMaxlength = 256 // 工具调用结果写入到数据库的最大长度
+	TurnToolRespToDBMaxRunes = 256 // 工具调用结果写入到数据库的最大长度
+
+	// MemoryExcerptRunes 记忆参数:单条记录送入模型的正文上限
+	MemoryExcerptRunes = 2000
+
+	// TurnToolRespToMemoryMaxRunes 工具结果写入到memory.md的正文的上限大小
+	TurnToolRespToMemoryMaxRunes = MemoryExcerptRunes
 )
 
 // Summarizer 摘要生成器:由调用方注入(service 层包装 LLM 客户端)。
@@ -172,12 +178,6 @@ func CompactionModeName(mode int) string {
 const (
 	SafeguardBlockRecords    = 20  // 分块大小(每块单独摘要后拼接)
 	SafeguardMinKeyRetention = 0.5 // 关键信息保有率下限
-)
-
-// 记忆参数(压缩与蒸馏共用)
-const (
-	// MemoryExcerptRunes 单条记录送入模型的正文上限。
-	MemoryExcerptRunes = 2000
 )
 
 const (

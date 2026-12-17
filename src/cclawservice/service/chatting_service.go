@@ -65,8 +65,9 @@ type planModeResult struct {
 type ChattingService struct {
 	baseService.BaseService
 
-	chattingConfig  config.ChatConfig
-	sessionAccessor dataaccessor.ISessionAccessor
+	chattingConfig       config.ChatConfig
+	sessionAccessor      dataaccessor.ISessionAccessor
+	orchestratorAccessor dataaccessor.IOrchestratorAccessor
 
 	memoryService *ctxmgr.MemoryService
 
@@ -103,7 +104,7 @@ func GetChattingService(db core.IBaseDatabase, chattingConfig config.ChatConfig,
 
 	// 初始化session数据库访问类
 	chattingService.sessionAccessor, _ = dataaccessor.GetSessionAccessor(db)
-	orchestratorAccessor, _ := dataaccessor.GetOrchestratorAccessor(db)
+	chattingService.orchestratorAccessor, _ = dataaccessor.GetOrchestratorAccessor(db)
 
 	chattingService.chattingConfig = chattingConfig // 设置chatting configurations
 
@@ -144,7 +145,7 @@ func GetChattingService(db core.IBaseDatabase, chattingConfig config.ChatConfig,
 	chattingService.planModeEngine = plan_mode.NewPlanModeEngine(plan_mode.PlanModeEngineParams{
 		Config:     chattingService.chattingConfig,
 		Negotiator: plan_mode.NewIntentionNegotiator(chattingService.transport, chattingService.chattingConfig),
-		Storage:    core2.GetOrchestratorStorage(orchestratorAccessor),
+		Storage:    core2.GetOrchestratorStorage(chattingService.orchestratorAccessor),
 		ConGate:    chattingService.agentConcurrent,
 		Extractors: extractors,
 		Barriers:   barriers,
@@ -202,7 +203,7 @@ func (s *ChattingService) GetSessionTurns(sessionId string, loginName string, li
 			RespTime:        turn.RespTime,
 			Status:          turn.Status,
 			InterruptReason: turn.InterruptReason,
-			DurationMs:      turnDurationMs(turn),
+			DurationMs:      pCommon.MilliDiff3(turn.ChatTime, turn.RespTime),
 			TurnTools:       toolsByTurn[turn.TurnId],
 		}
 
@@ -361,6 +362,40 @@ func (s *ChattingService) ReadReportFile(filePath string, offset int64, limit in
 	return view, nil
 }
 
+func (s *ChattingService) GetPlans(loginName string, offset, limit int) ([]request.PlanResultResponse, error) {
+	loginName = strings.TrimSpace(loginName)
+	if loginName == pCommon.BlankString {
+		return nil, pException.ParameterEmptyErrorEx("chattingService.GetPlans: empty loginName")
+	}
+
+	if s.orchestratorAccessor == nil {
+		return []request.PlanResultResponse{}, nil
+	}
+
+	if limit <= 0 {
+		limit = common.DefaultRecordsLimit
+	}
+	if limit > common.DefaultRecordsMaxLimit {
+		limit = common.DefaultRecordsMaxLimit
+	}
+
+	plans, err := s.orchestratorAccessor.GetPlans(loginName, offset, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]request.PlanResultResponse, 0, len(plans))
+	for _, plan := range plans {
+		if plan == nil {
+			continue
+		}
+
+		items = append(items, core2.BuildPlanResultItem(s.orchestratorAccessor, plan))
+	}
+
+	return items, nil
+}
+
 // ============================= private functions ===================================
 
 // 编排模版
@@ -376,7 +411,7 @@ func (s *ChattingService) chat(ctx context.Context, cmd chatCommon.Command, sink
 		s.turnReporter.End(tmpCtx, tTiming, firstVisibleMs, out, err, start)
 
 		//收尾前将耗时分发到UI端
-		emitTurnTiming(sink, tTiming, start, firstVisibleMs, err)
+		core2.EmitTurnTiming(sink, tTiming, start, firstVisibleMs, err)
 	}()
 
 	// 1. 准备(路由/provider/技能/prompt/工具预算)
@@ -525,16 +560,24 @@ func (s *ChattingService) isPlanMode(ctx context.Context, turn *chatCommon.TurnS
 
 func (s *ChattingService) finishNegotiation(ctx context.Context, turn *chatCommon.TurnState, sink common.ISink,
 	answer string, start time.Time, firstVisibleMs *int64) (chatCommon.Reply, error) {
-	_ = ctx
+	if sink == nil {
+		sink = common.NopSink{}
+	}
 
 	if strings.TrimSpace(answer) == pCommon.BlankString {
 		answer = "需要补充更多信息才能开始..."
 	}
 
+	// 协商结论也是一轮 plan mode:建档+记账(是否该轮不在t_session/t_turn,也不再历史文件里)
+	s.beginPlanModeMemory(ctx, turn, sink)
+
 	sink.OnDelta(answer)
 	if sink.IsStreamed() {
 		*firstVisibleMs = pCommon.MilliDiff(start)
 	}
+
+	s.finishPlanModeMemory(ctx, turn, answer)
+
 	return chatCommon.Reply{
 		SessionID:    turn.Cmd.SessionId,
 		TurnID:       turn.Cmd.TurnID,
@@ -571,8 +614,13 @@ func (s *ChattingService) runSimpleMode(ctx context.Context, turn *chatCommon.Tu
 		StartAt:     start,
 	})
 
+	if err != nil {
+		*firstVisibleMs = 0
+		return chatCommon.Reply{}, err
+	}
+
 	*firstVisibleMs = res.FirstVisibleMs
-	return res.TurnReply, err
+	return res.TurnReply, nil
 }
 
 // 执行计划
@@ -581,6 +629,9 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 	if sink == nil {
 		sink = common.NopSink{}
 	}
+
+	// 0.记忆体建档
+	s.beginPlanModeMemory(ctx, turn, sink)
 
 	// 1.中断登记
 	streamCtx := ctx
@@ -610,6 +661,7 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 			answer := "已取消执行。如需执行,请重新发起请求。"
 			sink.OnDelta(answer)
 			*firstVisibleMs = pCommon.MilliDiff(start)
+			s.finishPlanModeMemory(ctx, turn, answer) // 取消审批,记录记忆体
 			return chatCommon.Reply{
 				SessionID:    turn.Cmd.SessionId,
 				TurnID:       turn.Cmd.TurnID,
@@ -624,6 +676,7 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 		// 走到这里,说明用户已经确认执行,此时必须创建对应的目录
 		if err := negSpec.PrepareOutput(arg); err != nil {
 			_ = s.planModeEngine.MarkPlanStatus(ctx, plan.NegID, chatCommon.StatusFailed)
+			s.interruptPlanModeMemory(ctx, turn, pCommon.BlankString, dataobject.InterruptOther) // 创建报告目录失败,中断,记录记忆体
 			return chatCommon.Reply{}, myException.RuntimeKind.Newf("plan mode: prepare output failed,turn=%s,error=%s", turn.Cmd.TurnID, err.Error())
 		}
 	}
@@ -631,6 +684,7 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 	// 3. 并发控制
 	release, err := s.agentConcurrent.TryAcquire(ctx, turn.Agent.AgentId, turn.Agent.MaxConcurrents)
 	if err != nil {
+		s.interruptPlanModeMemory(ctx, turn, pCommon.BlankString, common.ClassifyInterrupt(ctx, nil, streamCtx, err))
 		return chatCommon.Reply{}, err
 	}
 	defer release()
@@ -660,6 +714,7 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 	})
 	if runErr != nil {
 		_ = s.planModeEngine.MarkPlanStatus(runCtx, plan.NegID, chatCommon.StatusFailed)
+		s.interruptPlanModeMemory(ctx, turn, pCommon.BlankString, common.ClassifyInterrupt(ctx, runCtx, streamCtx, runErr))
 		return chatCommon.Reply{}, runErr
 	}
 
@@ -667,6 +722,7 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		// 覆盖是为了兜住 run 提前返回、状态还没写的窗口
 		_ = s.planModeEngine.MarkPlanStatus(runCtx, plan.NegID, chatCommon.StatusFailed)
+		s.interruptPlanModeMemory(ctx, turn, outcome.Answer, common.ClassifyInterrupt(ctx, runCtx, streamCtx, runErr))
 		return chatCommon.Reply{}, myException.ChatRunTimeoutKind.Newf("plan executor run after %d seconds", int(timeout.Seconds()))
 	}
 
@@ -676,6 +732,9 @@ func (s *ChattingService) runPlanMode(ctx context.Context, turn *chatCommon.Turn
 			*firstVisibleMs = pCommon.MilliDiff(start)
 		}
 	}
+
+	// 记忆收尾
+	s.finishPlanModeMemory(ctx, turn, outcome.Answer)
 
 	return chatCommon.Reply{
 		SessionID:    turn.Cmd.SessionId,
@@ -836,53 +895,49 @@ func (s *ChattingService) loadTurnTools(turns []dataobject.TTurn) map[string][]d
 	return out
 }
 
-func emitTurnTiming(sink common.ISink, timing *chatCommon.TurnTiming, startAt time.Time, firstVisibleMs int64, err error) {
-	timingSink, ok := sink.(common.ITimingAwareSink)
-	if !ok {
+// 为plan mode的一轮建档(t_session + 历史文件头,幂等)
+// 归属冲突/建档失败安现有约定降级为"本轮不记账",不阻断聊天
+func (s *ChattingService) beginPlanModeMemory(ctx context.Context, turn *chatCommon.TurnState, sink common.ISink) chatCommon.Session {
+	if turn == nil || s.journal == nil {
+		return chatCommon.Session{}
+	}
+
+	if sink == nil {
+		sink = common.NopSink{}
+	}
+
+	sess, jErr := s.journal.Begin(ctx, turn)
+	if errors.Is(jErr, myException.SessionOwnershipConflictKind) {
+		sink.OnNotice(common.ChatNoticeNotRecorded, common.ChatNoticeNotRecordedMsg)
+	}
+
+	sink.OnJournal(jErr)
+	turn.Session = sess
+	return sess
+}
+
+// 记录plan mode 的正常回复:只传结果摘要,不传报告正文
+func (s *ChattingService) finishPlanModeMemory(ctx context.Context, turn *chatCommon.TurnState, answer string) {
+	if turn == nil || s.journal == nil || !turn.Session.Recordable() {
 		return
 	}
 
-	view := common.TurnTimingView{
-		TotalMs: pCommon.MilliDiff(startAt),
-		Failed:  err != nil,
-		At:      pCommon.GetDatetimeUtilityInstance().GetCurrentDatetime().Timestamp,
+	seq := s.journal.Finish(ctx, turn, answer)
+	if seq > 0 && s.memoryMaintainer != nil {
+		// plan mode 没有 assembler的上下文装配结果(prompt 由 SOP 引擎自建)
+		// 传零值 Assembled结果即可:压缩条件不满足时不会误触发,只按轮次/蒸馏街拍做长期记忆维护
+		s.memoryMaintainer.Maintain(turn.Session, turn, chatCommon.Assembled{}, seq)
 	}
-
-	if timing != nil {
-		view.QueueMS = timing.ConcurrencyMs
-		view.RouteMS = timing.RouteMs
-		view.SkillMs = timing.SkillMs
-		view.PromptMs = timing.PromptMs
-		view.NegotiationMs = timing.NegotiationMs
-		view.ApprovalMs = timing.ApprovalMs
-		view.LlmMs = timing.LlmMs
-		view.ToolsMs = timing.ToolsMs
-		view.Rounds = timing.Rounds
-		view.ToolCalls = timing.ToolCalls
-	}
-
-	// 首字节延迟:超过总耗时说明早于实际下发,归一到总耗时;< 0 表示没有任何产出
-	if firstVisibleMs > 0 {
-		if firstVisibleMs > view.TotalMs {
-			view.FirstVisibleMs = view.TotalMs
-		} else {
-			view.FirstVisibleMs = firstVisibleMs
-		}
-	}
-
-	timingSink.OnTiming(view)
 }
 
-// 每轮端到端的耗时,milli-seconds
-func turnDurationMs(turn dataobject.TTurn) int64 {
-	if turn.ChatTime <= 0 || turn.RespTime <= 0 {
-		return 0
+// 记录plan mode的残缺/取消/失败的轮次
+func (s *ChattingService) interruptPlanModeMemory(ctx context.Context, turn *chatCommon.TurnState, partial string, reason dataobject.InterruptReason) {
+	if turn == nil || s.journal == nil || !turn.Session.Recordable() {
+		return
 	}
 
-	diff := turn.RespTime - turn.ChatTime
-	if diff <= 0 {
-		return 0
+	seq := s.journal.FinishPartial(ctx, turn, partial, reason)
+	if seq > 0 && s.memoryMaintainer != nil {
+		s.memoryMaintainer.Maintain(turn.Session, turn, chatCommon.Assembled{}, seq)
 	}
-
-	return diff * 1000
 }

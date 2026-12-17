@@ -3882,7 +3882,8 @@ body {
 
 /* 状态灯（实心圆点）：完成=蓝、执行中=绿、失败=红、阻塞=橙、降级=黄、跳过=灰
    降级(内容是占位符,需人工补写)必须与阻塞区分：给它一个单独的黄色 */
-.plan-steps .plan-dot {
+.plan-steps .plan-dot,
+.workbench-table .plan-dot {
     display: inline-block;
     width: 8px;
     height: 8px;
@@ -3890,12 +3891,18 @@ body {
     vertical-align: middle;
 }
 
-.plan-steps .plan-dot.is-done { background: #2F6FEB; }
-.plan-steps .plan-dot.is-running { background: #2F9E5B; }
-.plan-steps .plan-dot.is-failed { background: #C0392B; }
-.plan-steps .plan-dot.is-blocked { background: #E0A03A; }
-.plan-steps .plan-dot.is-degraded { background: #F2C200; }
-.plan-steps .plan-dot.is-skipped { background: #B9BEC7; }
+.plan-steps .plan-dot.is-done,
+.workbench-table .plan-dot.is-done { background: #2F6FEB; }
+.plan-steps .plan-dot.is-running,
+.workbench-table .plan-dot.is-running { background: #2F9E5B; }
+.plan-steps .plan-dot.is-failed,
+.workbench-table .plan-dot.is-failed { background: #C0392B; }
+.plan-steps .plan-dot.is-blocked,
+.workbench-table .plan-dot.is-blocked { background: #E0A03A; }
+.plan-steps .plan-dot.is-degraded,
+.workbench-table .plan-dot.is-degraded { background: #F2C200; }
+.plan-steps .plan-dot.is-skipped,
+.workbench-table .plan-dot.is-skipped { background: #B9BEC7; }
 
 /* 注意：必须带上 .plan-steps 前缀，否则被上面的 `.plan-steps td` 覆盖 */
 .plan-steps .plan-step__label {
@@ -4321,4 +4328,143 @@ body {
 .plan-approval__btn:disabled {
     opacity: 0.55;
     cursor: default;
+}
+/* ============================================================
+ * 我的工作台（NPA）：债务人不良资产尽职调查执行结果
+ * 数据来自后端数据库（POST /api/plan/results）
+ * ============================================================ */
+.workbench-table .wb-debtor {
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.workbench-table .wb-money {
+    font-family: Consolas, Monaco, monospace;
+    font-size: var(--font-size-xs);
+    white-space: nowrap;
+}
+
+.workbench-table .wb-date {
+    color: var(--color-text-muted);
+    white-space: nowrap;
+}
+
+.workbench-table .wb-action-cell {
+    white-space: nowrap;
+}
+
+.workbench-table .wb-status-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    vertical-align: middle;
+}
+
+.workbench-table .wb-status-dot {
+    flex: 0 0 auto;
+}
+
+.workbench-table .wb-status-info {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1px solid #E8C07A;
+    background: #FFF4E0;
+    color: #B26A00;
+    font-size: 10px;
+    font-weight: 700;
+    font-style: normal;
+    line-height: 1;
+    cursor: help;
+    user-select: none;
+    flex: 0 0 auto;
+}
+
+.workbench-table .wb-status-info.is-failed {
+    border-color: #E7B4AE;
+    background: #FDF3F2;
+    color: #C0392B;
+}
+
+.workbench-table .wb-status-info.is-skipped {
+    border-color: var(--color-border);
+    background: rgba(0, 0, 0, 0.03);
+    color: var(--color-text-muted);
+}
+
+.workbench-table .wb-muted {
+    color: var(--color-text-muted);
+}
+
+.workbench-table .wb-report-cell {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    min-width: 0;
+}
+
+.workbench-table .wb-report-name {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-xs);
+}
+
+.workbench-table .wb-report-link {
+    display: inline-block;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+
+.workbench-table .wb-empty {
+    text-align: center;
+    color: var(--color-text-muted);
+    padding: var(--space-lg);
+}
+
+.workbench-table .wb-empty.wb-error {
+    color: #C0392B;
+}
+
+/* 工作台 DAG 查看弹窗：复用聊天页计划卡片，弹窗内适度放宽图形高度 */
+.modal-box-dag {
+    width: min(1100px, 94vw);
+    max-width: 94vw;
+    max-height: 88vh;
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+}
+
+.dag-modal__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    margin-bottom: var(--space-md);
+    padding: var(--space-md);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-page);
+}
+
+.dag-modal__body .plan-card {
+    margin-bottom: 0;
+    background: var(--color-bg-white);
+}
+
+.dag-modal__body .plan-graph-wrap {
+    max-height: 56vh;
+}
+
+/* 独立计划卡片没有审批条：空 footer 不留空白 */
+.dag-modal__body .plan-card__footer:empty {
+    display: none;
 }

@@ -46,7 +46,6 @@ const (
 	codeChatToolExecutionMisMatched = codeErrorHarnessChatBase + 23
 	codeChatToolExecutionNoResult   = codeErrorHarnessChatBase + 24
 	codeChatResponseTooLarge        = codeErrorHarnessChatBase + 25
-	codeSessionOwnershipConflict    = codeErrorHarnessChatBase + 26 // 新码一律追加在末尾,避免后移已发布的码值
 )
 
 // 聊天错误的 Kind 表。HTTPStatus 与既有 controller 行为保持一致(前端契约不变)。
@@ -57,13 +56,6 @@ var (
 		Code:       codeChatParameter,
 		HTTPStatus: http.StatusBadRequest,
 		Msg:        "聊天参数错误",
-	})
-
-	SessionOwnershipConflictKind = apperr.Register(apperr.Kind{
-		Name:       "session.ownership",
-		Code:       codeSessionOwnershipConflict,
-		HTTPStatus: http.StatusOK,
-		Msg:        "session belongs to another sender",
 	})
 
 	// ChatAgentNotFoundKind 聊天目标 Agent 不存在或已禁用。HTTP 404。

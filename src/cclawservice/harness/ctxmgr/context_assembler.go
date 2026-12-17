@@ -1132,11 +1132,8 @@ func buildHistoryItems(records []MemoryRecord, toolMaxRunes int) []historyItem {
 	return items
 }
 
-// renderToolBlock 把同轮工具结果渲染为一个文本块(控制单条长度,完整内容仍在历史文件里)。
-//
-// 每条都带**记录时间**前缀:历史工具结果原本与"刚查到的"长得一模一样,
-// 模型会把旧数据当当下复述(实测:两天前的天气被当成今天)。时间由记录头解析而来
-// (MemoryRecord.TimeText),缺失时降级为不带时间的旧格式。
+// renderToolBlock 把同轮工具结果渲染为一个文本块(控制单条长度)
+// 历史文件里的工具记录写入时已按TurnToolRespToMemoryMaxRunes 截断
 func renderToolBlock(tools []MemoryRecord, maxRunes int) string {
 	var sb strings.Builder
 	sb.WriteString(historyToolBlockOpen)

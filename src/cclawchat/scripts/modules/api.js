@@ -331,6 +331,41 @@ export const API = {
         return ensureOk(json, '读取报告文件失败');
     },
 
+    /**
+     * 获取「我的工作台」的债务人不良资产尽职调查执行记录：POST /api/plan/results。
+     *
+     * 后端从数据库（t_plan / t_plan_task / t_artifact 等）按执行轮次聚合，返回最近执行结果：
+     * - 债务人、贷款总额、违约金额、创建日期、状态
+     * - DAG（与 SSE `plan.dag` 的 JSON 结构一致：tasks[]/targets/headers/taskCount/...）
+     * - 节点运行态 nodeStates（与聊天中 plan.task 事件合并后的结构一致）
+     * - 报告文件 reportPath/reportName（与 plan.result 中的字段一致）
+     *
+     * 请求体参与签名，必须与实际发送的 JSON 完全一致。
+     * @param {string} token 登录令牌（AUTHORIZATION 请求头）
+     * @returns {Promise<Array<object>>} 执行记录数组（无数据时返回空数组）
+     */
+    async getPlanResults(token) {
+        const body = { skillId: 'npa-report', limit: 50 };
+        const TIMESTAMP = String(Math.floor(Date.now() / 1000));
+        const NONCE = getRandomNonce();
+        const SIGNATURE = await HmacSHA256Hex(CONFIG.SIGN_KEY, JSON.stringify(body) + TIMESTAMP + NONCE);
+
+        const json = await http.post('/plan/results', body, {
+            params: { TIMESTAMP, NONCE, SIGNATURE },
+            headers: { AUTHORIZATION: token || '' },
+        });
+
+        const data = ensureOk(json, '获取工作台执行结果失败');
+        // 兼容：data 直接是数组 / {items:[]} / {list:[]} / {records:[]}
+        if (Array.isArray(data)) return data;
+        if (Array.isArray(data?.items)) return data.items;
+        if (Array.isArray(data?.list)) return data.list;
+        if (Array.isArray(data?.records)) return data.records;
+        if (Array.isArray(data?.Items)) return data.Items;
+        if (Array.isArray(data?.List)) return data.List;
+        return [];
+    },
+
     async login(username, password) {
         try {
             // 请求体：签名基于实际发送的 JSON 字符串计算

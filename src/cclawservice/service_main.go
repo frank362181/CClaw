@@ -294,6 +294,7 @@ func (m *ServiceMain) SetupChatController() error {
 	urlFunMap[cCommon.RelativeReportUrl] = chatController.ViewFile
 	urlFunMap[cCommon.RelativeGetSessionsUrl] = chatController.GetSessions
 	urlFunMap[cCommon.RelativeGetSessionTurnsUrl] = chatController.GetSessionTurns
+	urlFunMap[cCommon.RelativePlanResult] = chatController.GetPlans
 
 	// 复用登录控制器创建的 APIGroupRequire 分组(含认证 interceptor),
 	// 因此本方法必须后于 SetupLoginController 调用。

@@ -23,6 +23,10 @@ type IOrchestratorAccessor interface {
 	// CheckSchema 启动自检:关键列于唯一索引是否齐备
 	CheckSchema() error
 
+	// GetPlans 根据当前用户获取执行过的计划
+	GetPlans(sender string, offset, limit int) ([]*dataobject.TPlan, error)
+	GetLatestArtifact(turnId, name string) (*dataobject.TArtifact, error)
+
 	SavePlan(plan *dataobject.TPlan) error
 	UpdatePlanStatus(negID, status string) error
 	GetPlan(NegID string) (*dataobject.TPlan, error)
@@ -65,6 +69,59 @@ func GetOrchestratorAccessor(db core.IBaseDatabase) (IOrchestratorAccessor, erro
 	orchestratorAccessor.db = db
 	orchestratorAccessor.gormDb = gormDb.GetDB()
 	return orchestratorAccessor, nil
+}
+
+func (db *OrchestratorAccessor) GetPlans(sender string, offset, limit int) ([]*dataobject.TPlan, error) {
+	sender = strings.TrimSpace(sender)
+	if sender == pCommon.BlankString {
+		return []*dataobject.TPlan{}, nil
+	}
+
+	if limit <= 0 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	list := make([]*dataobject.TPlan, 0, limit)
+	err := db.gormDb.Model(&dataobject.TPlan{}).
+		Select("t_plan.*").
+		Joins("JOIN t_session ON t_session.session_id = t_plan.session_id").
+		Where("t_session.sender = ?", sender).
+		Where("t_plan.id > ?", offset).
+		Order("t_plan.created_at DESC").
+		Limit(limit).
+		Find(&list).Error
+
+	if err != nil {
+		return nil, exception2.DatabaseQueryErrEx2("OrchestratorAccessor:GetPlans query error:%s", err.Error())
+	}
+
+	return list, nil
+}
+
+func (db *OrchestratorAccessor) GetLatestArtifact(turnId, name string) (*dataobject.TArtifact, error) {
+	turnId = strings.TrimSpace(turnId)
+	name = strings.TrimSpace(name)
+
+	if turnId == pCommon.BlankString || name == pCommon.BlankString {
+		return nil, nil
+	}
+
+	var row dataobject.TArtifact
+	err := db.gormDb.Where("turn_id = ? AND name = ?", turnId, name).
+		Order("rev DESC").
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, exception2.DatabaseQueryErrEx2("OrchestratorAccessor:GetLatestArtifact query error:%s", err.Error())
+	}
+
+	return &row, nil
 }
 
 // SavePlan 写入或更新一个Plan,重新调用只是刷新骨架信息和预算

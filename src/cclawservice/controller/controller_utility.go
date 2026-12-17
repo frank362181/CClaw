@@ -42,6 +42,8 @@ func respondChatError(c *gin.Context, err error) {
 		respondKind(c, myException.ChatParameterKind)
 	case errors.Is(err, pException.UnMatchError):
 		respondKind(c, myException.ChatAgentNotFoundKind)
+	case errors.Is(err, myException.ReportUnavailableErrorKind):
+		respondKind(c, myException.ReportUnavailableErrorKind)
 	default:
 		respondErrorKind(c, err)
 	}

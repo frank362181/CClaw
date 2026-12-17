@@ -1099,9 +1099,10 @@ export const ChatPage = {
         this._reportModal?.classList.remove('show');
     },
 
-    _makePlanCard(plan, msgId) {
+    _makePlanCard(plan, msgId, options = {}) {
         const dag = plan.dag && typeof plan.dag === 'object' ? plan.dag : null;
-        const view = this._planViewOf(msgId);
+        // 聊天内按 msgId 记住用户选的视图；外部页面（工作台）用 options.view 指定默认视图
+        const view = ['list', 'graph', 'table'].includes(options?.view) ? options.view : this._planViewOf(msgId);
         const tasks = Array.isArray(dag?.tasks) ? dag.tasks : [];
         const progress = plan.progress || {};
         const done = Number(progress.done) || 0;
@@ -1205,6 +1206,20 @@ export const ChatPage = {
         }
 
         return card;
+    },
+
+    /**
+     * 供其它页面（如「我的工作台」）复用：构建一份独立的计划/DAG 卡片 DOM。
+     * 与聊天消息中的计划卡片共用 _makePlanCard 的渲染与样式，保证 DAG 图内容一致；
+     * 不依赖消息上下文（msgId 传 null），视图切换由调用方绑定：
+     *   card.querySelectorAll('.plan-link').forEach(btn => ...)
+     * @param {object} plan {dag, nodeStates, progress, preview}
+     * @param {{view?: 'list'|'graph'|'table'}} [options] 默认 graph（依赖图）
+     * @returns {HTMLElement|null}
+     */
+    buildPlanCardElement(plan, options = {}) {
+        const view = ['list', 'graph', 'table'].includes(options?.view) ? options.view : 'graph';
+        return this._makePlanCard(plan || {}, null, { view });
     },
 
     /* ========== 本轮耗时统计（后端 timing 事件） ==========

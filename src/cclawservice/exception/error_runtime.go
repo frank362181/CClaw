@@ -18,8 +18,10 @@ import (
 
 // codeRuntimeClientError harness 调用侧内部错误(域内单独占 1 个码位 → 4501)。
 const (
-	codeRuntimeError = codeErrorRuntimeBase + 1 + iota
+	codeRuntimeError             = codeErrorRuntimeBase + 1 + iota
+	codeSessionOwnershipConflict // 新码一律追加在末尾,避免后移已发布的码值
 	codePermissionDeniedError
+	codeReportUnavailableError
 	codeDiagnosticParameterError
 	codeDiagnosticRuntimeError
 )
@@ -27,17 +29,31 @@ const (
 // RuntimeKind 内部运行时错误
 var (
 	RuntimeKind = apperr.Register(apperr.Kind{
-		Name:       "harness.runtime_client",
+		Name:       "runtime_client",
 		Code:       codeRuntimeError,
 		HTTPStatus: http.StatusInternalServerError,
 		Msg:        basic.ConstInternalServerErrorMsg,
 	})
 
+	SessionOwnershipConflictKind = apperr.Register(apperr.Kind{
+		Name:       "session.ownership",
+		Code:       codeSessionOwnershipConflict,
+		HTTPStatus: http.StatusOK,
+		Msg:        "session belongs to another sender",
+	})
+
 	PermissionDeniedKind = apperr.Register(apperr.Kind{
-		Name:       "harness.permission_denied",
+		Name:       "permission_denied",
 		Code:       codePermissionDeniedError,
 		HTTPStatus: http.StatusOK,
 		Msg:        "无权限",
+	})
+
+	ReportUnavailableErrorKind = apperr.Register(apperr.Kind{
+		Name:       "report_unavailable",
+		Code:       codeReportUnavailableError,
+		HTTPStatus: http.StatusOK,
+		Msg:        "报告文件不存在或不可用",
 	})
 
 	DiagnosticParameterKind = apperr.Register(apperr.Kind{

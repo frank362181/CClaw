@@ -1,6 +1,6 @@
 import { API } from './api.js';
 import { State } from './state.js';
-import { ChatPage } from './chat.js?v=20261216b';
+import { ChatPage } from './chat.js?v=20261216e';
 import { genId } from '../utils/helper.js';
 import { STATUS } from './codes.js';
 
@@ -110,6 +110,21 @@ export const StreamEngine = {
                 // 状态码取自后端 OnPlanApproval 下发的 plan.approval（见 codes.js STATUS）
                 if (status?.status === STATUS.PLAN_APPROVAL) {
                     ChatPage.showPlanApproval(msgId, turnId, status?.negId);
+                }
+
+                // 报告生成后广播：工作台监听后自动把本次执行加入列表（已存在则忽略）
+                if (status?.status === STATUS.PLAN_RESULT) {
+                    let result = null;
+                    try {
+                        result = JSON.parse(String(status?.text || ''));
+                    } catch {
+                        result = null; // 非 JSON 负载忽略
+                    }
+                    if (result && typeof result === 'object') {
+                        window.dispatchEvent(new CustomEvent('cclaw:plan-result', {
+                            detail: { turnId, convId, result },
+                        }));
+                    }
                 }
             },
             delta => {

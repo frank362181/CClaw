@@ -36,6 +36,20 @@ func MilliDiff2(oldTime int64) int64 {
 	return nowTime - oldTime
 }
 
+// MilliDiff3 根据两个时间来计算时间差
+func MilliDiff3(oldTime, nowTime int64) int64 {
+	if oldTime <= 0 || nowTime <= 0 {
+		return 0
+	}
+
+	diff := nowTime - oldTime
+	if diff <= 0 {
+		return 0
+	}
+
+	return diff * 1000
+}
+
 // weekdayCN 中文星期名(下标与 time.Weekday 对齐,0=周日)
 var weekdayCN = [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
 

@@ -6,7 +6,8 @@
 *   1. 会话建档:t_session 幂等创建,并确保历史文件 memory_{datetime}.md 存在;
 *   2. 轮次落库:一轮结束后写入 t_turn(问题/回复在历史文件中的索引);
 *   3. 工具落库:该轮调用过的工具逐条写入 t_turn_tool(顺序号 + 返回值摘要);
-*   4. 内容落盘:用户问题 → 工具完整输出 → 助手回复,按真实发生顺序追加到历史文件。
+*   4. 内容落盘:用户问题 → 工具完整输出(按TurnToolRespToMemoryMaxRunes截断)
+*	   → 助手回复,按真实发生顺序追加到历史文件。
 *
 * 并发:会话内 seq(轮次序号)与历史文件 index(记录序号)都是"读最大值 + 1"的分配,
 * 必须串行,统一由 ctxmgr.GetSessionLocks() 按 sessionId 加锁保护。
@@ -36,15 +37,17 @@ import (
 	"my.favorite/platformutility/concurrency"
 	"my.favorite/platformutility/database/core"
 	"my.favorite/platformutility/logging"
-	baseService "my.favorite/platformutility/webbase/middleware/service"
 )
 
 // TurnToolRecord 一次工具调用的记录(由工具循环实时填充,轮次结束时统一落库)。
 type TurnToolRecord struct {
 	ToolName string // 工具名
-	Result   string // 工具返回值(完整内容写历史文件,DB 只存截断摘要)
-	CallTime int64  // 调用时间(Unix 秒)
-	RespTime int64  // 返回时间(Unix 秒);0 表示"已发起但未返回"(执行中被中断/取消)
+
+	// 工具返回值(完整内容写历史文件,写历史记忆文件时按TurnToolRespToMemoryMaxRunes截断 / DB 只存截断摘要)
+	Result string
+
+	CallTime int64 // 调用时间(Unix 秒)
+	RespTime int64 // 返回时间(Unix 秒);0 表示"已发起但未返回"(执行中被中断/取消)
 }
 
 // Unfinished 报告这次调用"已发起但没拿到结果"。
@@ -133,7 +136,7 @@ type TurnOutcome struct {
 
 // MemoryService 记忆管理服务。
 type MemoryService struct {
-	baseService.BaseService
+	//baseService.BaseService
 
 	sessionAccessor dataaccessor.ISessionAccessor
 	enabled         bool
@@ -145,10 +148,13 @@ var memoryMaintenanceScope = sync.OnceValue(func() concurrency.IRoutineScope {
 
 var memoryService = pCommon.GetSingleton(func() *MemoryService {
 	return &MemoryService{
-		BaseService: baseService.BaseService{
-			Name:        "memoryService",
-			Description: "persist memory, turns and tool calls (phase 1: write-only side channel)",
-		},
+		//BaseService: baseService.BaseService{
+		//	Name:        "memoryService",
+		//	Description: "persist memory, turns and tool calls (phase 1: write-only side channel)",
+		//},
+
+		sessionAccessor: nil,
+		enabled:         false,
 	}
 }).Instance()
 
@@ -302,11 +308,11 @@ func (s *MemoryService) AppendInterruptedTurn(sess dataobject.TSession, req *req
 	return seq
 }
 
-// ReadRecords 读回某会话的历史记录(供"上下文读回装配")。
+// ReadRecords 读回某会话的历史记录(供"上下文读回装配")
 //
 // 语义:
-//   - 旁路读:任何失败都按"无历史"处理,由调用方决定是否降级,绝不阻断本轮对话;
-//   - 会话尚未建档(chat_data 为空)时返回空,不是错误。
+//   - 旁路读:任何失败都按"无历史"处理,由调用方决定是否降级,绝不阻断本轮对话
+//   - 会话尚未建档(chat_data 为空)时返回空,不是错误
 func (s *MemoryService) ReadRecords(session dataobject.TSession) ([]MemoryRecord, error) {
 	if !s.fileStorageUsable() {
 		return nil, nil
@@ -319,7 +325,7 @@ func (s *MemoryService) ReadRecords(session dataobject.TSession) ([]MemoryRecord
 	return GetMemoryFileWriter().Read(session.Sender, session.SessionId, fileName)
 }
 
-// TriggerMemoryMaintenance 触发后台记忆维护(旁路、异步):按需蒸馏、按需压缩、按需合并摘要。
+// TriggerMemoryMaintenance 触发后台记忆维护(旁路、异步):按需蒸馏、按需压缩、按需合并摘要
 //
 // 为什么合并成一个后台任务:
 //
@@ -703,11 +709,11 @@ func (s *MemoryService) ensureMemoryFile(sender, sessionId string, session datao
 	return session
 }
 
-// turnStatusOf 计算 t_turn.status(纯函数,便于单测;取值见 dataobject.TurnStatus*)。
+// getTurnState 计算 t_turn.status(纯函数,便于单测;取值见 dataobject.TurnStatus*)。
 //
 // 优先级:有助手记录 > 中断且设计上不写 > 其余(无历史文件 / 写失败)。
 // 后两种都归 3,靠 chat_index 区分 —— chat_index==0 说明整轮都没进文件(会话当时无历史文件)。
-func turnStatusOf(interrupted bool, hasHistoryFile bool, respIndex int, appendFailed bool) int {
+func getTurnState(interrupted bool, hasHistoryFile bool, respIndex int, appendFailed bool) int {
 	switch {
 	case respIndex > 0:
 		if interrupted {
@@ -721,8 +727,8 @@ func turnStatusOf(interrupted bool, hasHistoryFile bool, respIndex int, appendFa
 	}
 }
 
-// interruptReasonOf 归一落库来源:status 为 1/2 的轮次必须有非零来源,否则按来源聚合时会漏。
-func interruptReasonOf(outcome TurnOutcome) dataobject.InterruptReason {
+// getInterruptReason 归一落库来源:status 为 1/2 的轮次必须有非零来源,否则按来源聚合时会漏。
+func getInterruptReason(outcome TurnOutcome) dataobject.InterruptReason {
 	if !outcome.Interrupted {
 		return dataobject.InterruptNone
 	}
@@ -832,11 +838,12 @@ func (s *MemoryService) appendTurn(sess dataobject.TSession, req *request.ChatRe
 			ToolCalled: true,
 			CallTime:   tool.CallTime,
 			ToolName:   tool.ToolName,
-			ToolResp:   pCommon.TruncateRunes(strings.TrimSpace(result), TurnToolRespToDBMaxlength, pCommon.BlankString), //写入数据库时截断，仅仅写前256 runes
+			ToolResp:   pCommon.TruncateRunes(strings.TrimSpace(result), TurnToolRespToDBMaxRunes, pCommon.BlankString), //写入数据库时截断，仅仅写前256 runes
 			RespTime:   tool.RespTime,
 		})
 		if writeHistory {
-			if _, err := writer.Append(sess.Sender, sessionId, fileName, HistoryRecordTypeTool, tool.ToolName, result, pCommon.TimestampText(tool.CallTime), nextIndex+1+i); err != nil {
+			memoryResult := pCommon.TruncateRunes(strings.TrimSpace(result), TurnToolRespToMemoryMaxRunes, cCommon.TruncatedMarker)
+			if _, err := writer.Append(sess.Sender, sessionId, fileName, HistoryRecordTypeTool, tool.ToolName, memoryResult, pCommon.TimestampText(tool.CallTime), nextIndex+1+i); err != nil {
 				logging.LogWarnF("memory service: append tool record error:%s", err.Error())
 			}
 		}
@@ -859,7 +866,7 @@ func (s *MemoryService) appendTurn(sess dataobject.TSession, req *request.ChatRe
 		}
 	}
 
-	status := turnStatusOf(outcome.Interrupted, fileName != "", respIndex, appendFailed)
+	status := getTurnState(outcome.Interrupted, fileName != "", respIndex, appendFailed)
 
 	// 6. 落库轮次(turn_id 用客户端传入值,t_turn.turn_id 唯一约束作为最后一道幂等防线)
 	turn := dataobject.TTurn{
@@ -871,7 +878,7 @@ func (s *MemoryService) appendTurn(sess dataobject.TSession, req *request.ChatRe
 		RespTime:        now.Timestamp,
 		RespIndex:       respIndex,
 		Status:          status,
-		InterruptReason: interruptReasonOf(outcome),
+		InterruptReason: getInterruptReason(outcome),
 	}
 	if err = s.sessionAccessor.CreateTurn(&turn); err != nil {
 		logging.LogWarnF("chat session service: create turn of %s error:%s", sessionId, err.Error())

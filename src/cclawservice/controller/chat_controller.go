@@ -397,6 +397,53 @@ func (cc *ChatController) ViewFile(c *gin.Context) {
 	basic.GetBaseResponser().Success(c, http.StatusOK, basic.ConstSuccessCode, basic.ConstSuccess, chunk)
 }
 
+// GetPlans 获取当前登录用户的尽职调查执行结果（我的工作台）
+//
+//	@Summary		获取工作台执行结果
+//	@Description	按当前登录用户查询其执行过的 NPA 尽调计划结果：债务人、金额、创建日期、状态、DAG、节点运行态与报告文件
+//	@Tags			聊天管理
+//	@Accept			json
+//	@Produce		json
+//	@Param			AUTHORIZATION	header		string						true	"Login成功返回后得到的token"
+//	@Param			NONCE			query		string						true	"盐"
+//	@Param			TIMESTAMP		query		string						true	"数值,表示请求端请求的时间(秒数)"
+//	@Param			SIGNATURE		query		string						true	"对请求内容的签名"
+//	@Param			body			body		request.PlanResultRequest	true	"查询条件"
+//	@Success		200				{object}	basic.CommonResponse
+//	@Failure		400				{object}	basic.CommonResponse
+//	@Router			/api/plan/results [post]
+func (cc *ChatController) GetPlans(c *gin.Context) {
+	chatService, ok := cc.getChattingService(c)
+	if !ok {
+		return
+	}
+
+	loginSession, ok := getAuthentication(c)
+	if !ok {
+		return
+	}
+
+	loginName := strings.TrimSpace(loginSession.LoginName)
+	if len(loginName) == 0 {
+		respondAgentError(c, pException.ParameterEmptyErrorEx2("sender should not be empty"))
+		return
+	}
+
+	var req request.PlanResultRequest
+	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
+		respondKind(c, myException.ChatParameterKind)
+		return
+	}
+
+	items, err := chatService.GetPlans(loginName, req.Offset, req.Limit)
+	if err != nil {
+		respondAgentError(c, err)
+		return
+	}
+
+	basic.GetBaseResponser().Success(c, http.StatusOK, basic.ConstSuccessCode, basic.ConstSuccess, items)
+}
+
 // ================================ private functions & methods ===============================
 
 // 将一次HTTP请求转换为chat.Command

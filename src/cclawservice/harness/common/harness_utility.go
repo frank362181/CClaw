@@ -20,26 +20,26 @@ import (
 )
 
 // UnmarshalYAML SOP 工具参数转换
-func (sop *SOPStepArgs) UnmarshalYAML(unmarshal func(interface{}) error) error {
-	var raw map[string]interface{}
-	if err := unmarshal(&raw); err != nil {
-		return err
-	}
-
-	out := make(SOPStepArgs, len(raw))
-	for key, value := range raw {
-		text, ok := pCommon.YAML2String(value)
-		if !ok {
-			return fmt.Errorf("invalid SOPStepArgs value %q for SOPStepArgs", value)
-		}
-
-		out[key] = text
-	}
-
-	*sop = out
-
-	return nil
-}
+//func (sop *SOPStepArgs) UnmarshalYAML(unmarshal func(interface{}) error) error {
+//	var raw map[string]interface{}
+//	if err := unmarshal(&raw); err != nil {
+//		return err
+//	}
+//
+//	out := make(SOPStepArgs, len(raw))
+//	for key, value := range raw {
+//		text, ok := pCommon.YAML2String(value)
+//		if !ok {
+//			return fmt.Errorf("invalid SOPStepArgs value %q for SOPStepArgs", value)
+//		}
+//
+//		out[key] = text
+//	}
+//
+//	*sop = out
+//
+//	return nil
+//}
 
 func ConvertBasicTools2Map(fm SkillFrontMatter) map[string]struct{} {
 	if len(fm.Tools) == 0 {
